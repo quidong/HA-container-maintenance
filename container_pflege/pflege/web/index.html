@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Container-Pflege</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f5f7;--card:#fff;--fg:#1c2430;--dim:#5b6675;--line:#dde2e8;--acc:#0b6bcb;--ok:#1a7f42;--warn:#9a5b00;--bad:#b3261e;--warnbg:#fdf1dc;--badbg:#fbe6e4}
+@media(prefers-color-scheme:dark){:root{--bg:#111418;--card:#1b2027;--fg:#e6eaf0;--dim:#9aa5b3;--line:#2d343d;--acc:#6db3f8;--ok:#6ccb8b;--warn:#f0b65a;--bad:#f2938c;--warnbg:#33280f;--badbg:#3a1d1b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1080px;margin:auto;padding:16px}h1{font-size:22px;margin:0}h2{font-size:17px;margin:0}
+header,.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:12px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+button{font:inherit;min-height:40px;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+button.main{background:var(--acc);border-color:var(--acc);color:var(--card);font-weight:600}button:disabled{opacity:.45;cursor:default}
+.dim{color:var(--dim);font-size:13px}.msg{padding:10px 14px;border-radius:8px;margin-bottom:12px;background:var(--warnbg)}.msg.bad{background:var(--badbg)}
+table{width:100%;border-collapse:collapse;margin-top:8px}td{border-top:1px solid var(--line);padding:8px 6px;vertical-align:top}
+td:first-child{width:34px}td:nth-child(2){overflow-wrap:anywhere}td:last-child{width:38%}
+input[type=checkbox]{width:20px;height:20px;margin:1px}.update{color:var(--acc);font-weight:600}.aktuell,.ok{color:var(--ok)}.fehler,.ungepflegt{color:var(--bad)}.beobachten{color:var(--warn)}
+ul{margin:8px 0 0;padding-left:20px}li{margin-bottom:6px}#log{max-height:260px;overflow:auto;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+</style></head><body><main>
+<header><div><h1>Container-Pflege</h1><div class="dim" id="when"></div></div>
+<div class="row"><button id="scan">Jetzt prüfen</button><button id="maint">Pflege-Check</button></div></header>
+<div class="msg" id="busy" role="status" hidden></div><div class="msg bad" id="error" role="alert" hidden></div>
+<section id="pbox"><div class="row" style="justify-content:space-between"><div><h2>Portainer und Agenten</h2><div class="dim" id="ptext"></div></div>
+<button class="main" id="pgo">Portainer + alle Agenten aktualisieren</button></div></section>
+<section id="mbox" hidden><h2>Nicht mehr gepflegt</h2><ul id="mlist"></ul></section>
+<section><div class="row" style="justify-content:space-between"><h2>Updates</h2><div class="row">
+<label class="row"><input type="checkbox" id="only"> nur Updates zeigen</label><button id="all">Alle außer Datenbanken wählen</button><button class="main" id="go" disabled>Auswahl aktualisieren</button></div></div></section>
+<div id="hosts"></div>
+<section><h2>Protokoll</h2><div id="log"></div></section></main>
+<script>
+const $=id=>document.getElementById(id),sel=new Set();let S=null,seen="";
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const id=c=>c.ep+"|"+c.name,ready=c=>c.status=="update"&&c.running&&!c.excluded,isP=c=>c.kind=="portainer"||c.kind=="agent";
+const list=()=>S.hosts.flatMap(h=>h.containers.map(c=>({...c,host:h.name})));
+const when=t=>t?new Date(t*1000).toLocaleString("de-DE",{dateStyle:"short",timeStyle:"short"}):"noch nie";
+const short=i=>i.replace(/^docker\.io\/(library\/)?/,"");
+const NAMES={update:"Update verfügbar",aktuell:"aktuell",eigen:"eigenes Image",fixiert:"feste Version",fehler:"nicht prüfbar",offen:"offen"};
+async function post(p,b){try{const r=await fetch("api/"+p,{method:"POST",headers:{"Content-Type":"application/json","X-Container-Pflege":"1"},body:JSON.stringify(b||{})});
+ if(!r.ok)alert((await r.json()).error)}catch(e){alert("App nicht erreichbar")}load()}
+function buttons(){const b=!!S.busy||!S.configured,n=list().filter(c=>isP(c)&&ready(c)).length;
+ for(const i of["scan","maint","all"])$(i).disabled=b;$("pgo").disabled=b||!n;$("go").disabled=b||!sel.size;
+ $("go").textContent=sel.size?`${sel.size} aktualisieren`:"Auswahl aktualisieren"}
+function draw(){const cs=list(),p=cs.filter(isP),pu=p.filter(ready),off=S.hosts.filter(h=>!h.online);
+ for(const k of[...sel])if(!cs.some(c=>id(c)==k&&ready(c)))sel.delete(k);
+ $("when").textContent=`Updates geprüft: ${when(S.scanned)} · Pflege geprüft: ${when(S.maintained)}`;
+ $("busy").hidden=!S.busy;$("busy").textContent=S.busy?S.busy+" …":"";
+ const err=!S.configured?"Bitte in der App-Konfiguration Portainer-Adresse und API-Token eintragen, dann die App neu starten.":S.error;
+ $("error").hidden=!err;$("error").textContent=err||"";
+ $("ptext").textContent=(pu.length?`${pu.length} von ${p.length} haben ein Update`:p.length?`Alle ${p.length} aktuell`:"Noch nicht geprüft")+(off.length?` · nicht erreichbar: ${off.map(h=>h.name).join(", ")}`:"");
+ const bad=Object.values(S.maintenance).filter(m=>m.level=="ungepflegt"||m.level=="beobachten").sort((a,b)=>b.level.localeCompare(a.level));
+ $("mbox").hidden=!bad.length;$("mlist").replaceChildren(...bad.map(m=>{const li=el("li"),used=cs.filter(c=>c.key+":"+c.tag==m.image).map(c=>`${c.name} (${c.host})`);
+  li.append(el("strong",m.level,short(m.image)),` – ${m.reason}`,el("div","dim",(m.level=="beobachten"?"Beobachten. ":"")+(m.successor?`Alternative: ${m.successor}. `:"")+`Genutzt von: ${used.join(", ")||"niemandem mehr"}`));return li}));
+ $("hosts").replaceChildren(...S.hosts.map(h=>{const s=el("section");s.append(el("h2","",h.name));
+  if(!h.online){s.append(el("div","fehler","Nicht erreichbar: "+h.error));return s}
+  const rows=h.containers.filter(c=>!$("only").checked||c.status=="update");if(!rows.length){s.append(el("div","dim","Keine Updates"));return s}
+  const t=el("table");for(const c of rows){const tr=t.insertRow(),a=tr.insertCell(),b=tr.insertCell(),d=tr.insertCell();
+   if(ready(c)){const i=el("input");i.type="checkbox";i.checked=sel.has(id(c));i.disabled=!!S.busy;i.setAttribute("aria-label",c.name+" auswählen");i.onchange=()=>{i.checked?sel.add(id(c)):sel.delete(id(c));buttons()};a.append(i)}
+   b.append(el("div","",c.name),el("div","dim",[short(c.image),c.version,c.created&&"vom "+new Date(c.created).toLocaleDateString("de-DE")].filter(Boolean).join(" · ")));
+   d.append(el("div",c.status,NAMES[c.status]||c.status));
+   const n=[c.kind=="db"&&"Datenbank",!c.running&&"gestoppt",c.excluded&&"ausgenommen",c.status=="fehler"&&c.note].filter(Boolean).join(" · ");if(n)d.append(el("div","dim",n));
+   const m=S.maintenance[c.key+":"+c.tag];if(m&&m.level=="ungepflegt")d.append(el("div","ungepflegt","nicht mehr gepflegt"))}
+  s.append(t);return s}));
+ $("log").textContent=S.log.slice().reverse().map(l=>new Date(l.t*1000).toLocaleString("de-DE",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"})+"  "+l.text).join("\n")||"Noch keine Einträge";
+ buttons()}
+async function load(){try{const r=await fetch("api/state");if(!r.ok)throw 0;const t=await r.text();if(t!=seen){seen=t;S=JSON.parse(t);draw()}}
+ catch(e){seen="";$("error").hidden=false;$("error").textContent="App gerade nicht erreichbar, neuer Versuch läuft."}}
+const pick=a=>a.map(c=>[c.ep,c.name]),names=a=>a.map(c=>`• ${c.name} (${c.host})`).join("\n");
+$("scan").onclick=()=>post("scan");$("maint").onclick=()=>post("maintenance");$("only").onchange=draw;
+$("all").onclick=()=>{list().filter(c=>ready(c)&&c.kind=="app").forEach(c=>sel.add(id(c)));draw()};
+$("go").onclick=()=>{const a=list().filter(c=>sel.has(id(c)));const db=a.filter(c=>c.kind=="db");
+ if(confirm(`Jetzt aktualisieren?\n${names(a)}`+(db.length?"\n\nAchtung, Datenbank dabei. Vorher sichern!":"")))post("update",{targets:pick(a)}),sel.clear()};
+$("pgo").onclick=()=>{const a=list().filter(c=>isP(c)&&ready(c));if(confirm(`Jetzt nacheinander aktualisieren?\n${names(a)}\n\nPortainer ist dabei kurz nicht erreichbar.`))post("update",{targets:pick(a)})};
+load();setInterval(load,3000);
+</script></body></html>
