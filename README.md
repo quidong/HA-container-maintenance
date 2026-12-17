@@ -8,28 +8,9 @@ App-Repository mit einer App: [`container_pflege`](container_pflege/DOCS.md).
 
 ## Installation
 
-Das Repository ist privat, der App-Store von Home Assistant kann es deshalb nicht direkt laden. Es wird als lokale App eingebunden, mit einem Deploy Key, der nur lesen darf.
-
-Im „Advanced SSH & Web Terminal“:
-
-```bash
-ssh-keygen -t ed25519 -N "" -C "ha-container-pflege" -f /data/container_pflege_key
-cat /data/container_pflege_key.pub
-```
-
-Die ausgegebene Zeile auf GitHub unter **Settings > Deploy keys** eintragen, **ohne** Schreibzugriff. Danach:
-
-```bash
-git clone -c core.sshCommand="ssh -i /data/container_pflege_key" git@github.com:quidong/HA-container-maintenance.git /addons/ha-container-maintenance
-```
-
-Im App-Store **Nach Updates suchen** wählen, dann erscheint „Container-Pflege“ unter den lokalen Apps. Einrichtung und Funktionsweise stehen in der [Dokumentation](container_pflege/DOCS.md).
-
-Neue Version holen, danach im App-Store aktualisieren:
-
-```bash
-git -C /addons/ha-container-maintenance pull
-```
+1. In Home Assistant im App-Store unter **Repositorys** diese Adresse eintragen: `https://github.com/quidong/HA-container-maintenance`
+2. „Container-Pflege“ installieren.
+3. Portainer-Adresse und API-Token eintragen, siehe [Dokumentation](container_pflege/DOCS.md).
 
 ## Tests
 
