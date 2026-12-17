@@ -19,3 +19,7 @@ container_pflege/run_tests.sh
 ```
 
 Nur Python ist nötig. Die Tests laufen gegen ein nachgebautes Portainer.
+
+## Lizenz
+
+[MIT](LICENSE)
