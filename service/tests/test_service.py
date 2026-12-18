@@ -276,6 +276,7 @@ class ServiceTest(unittest.TestCase):
 
         def check_issues():
             return [i for i in self.core.issues(self.core.snapshot()) if i["key"].startswith("check:")]
+        self.core.quiet_until = 0  # Anlaufzeit nach dem Start des Dienstes ist vorbei
         # Ein einzelner Aussetzer ist noch keine Störung, erst der dritte Fehlversuch in Folge.
         self.assertEqual(check_issues(), [])
         self.core.run_checks()
@@ -284,6 +285,22 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual([i["key"] for i in check_issues()], ["check:tot"])
         self.assertEqual(self.core.state["checks"]["tot"]["fails"], 3)
         self.assertEqual(self.core.state["checks"]["dienst"]["fails"], 0)
+
+    def test_checks_quiet_after_restart(self):
+        self.ready()
+        self.core.opt["checks"] = [{"name": "tot", "type": "tcp", "target": "127.0.0.1:1"}]
+        for _ in range(3):
+            self.core.run_checks()
+
+        def keys():
+            return {i["key"] for i in self.core.issues(self.core.snapshot())}
+        self.assertNotIn("check:tot", keys(), "Anlaufzeit nach dem Start des Dienstes")
+        self.ft.t += core_mod.STARTUP_GRACE + 1
+        self.assertIn("check:tot", keys())
+        self.assertTrue(self.core.restart_host("pi"))
+        self.assertNotIn("check:tot", keys(), "Anlaufzeit nach einem Host-Neustart")
+        self.ft.t += core_mod.STARTUP_GRACE + 1
+        self.assertIn("check:tot", keys())
 
     def test_display_names(self):
         self.core.opt["names"] = {"pi": "Raspberry Pi (Server)"}

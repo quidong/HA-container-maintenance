@@ -19,6 +19,7 @@ OS_POLICIES = ("manual", "security", "all")
 RESTART_POLICIES = ("notify", "auto")
 WATCH_POLICIES = ("always", "unless-stopped", "on-failure")
 CHECK_FAILS = 3  # Fehlversuche in Folge, bevor ein Prüfziel als Störung gilt
+STARTUP_GRACE = 600  # Sekunden nach einem Host-Neustart, in denen Prüfziele noch hochfahren dürfen
 DAY, WEEK = 86400, 7 * 86400
 
 
@@ -27,6 +28,8 @@ class Core:
         self.opt = options
         self.data = Path(data_dir)
         self.sleep, self.clock, self.now = sleep, clock, now
+        # Auch der Dienst selbst startet oft gerade nach einem Neustart seines Hosts
+        self.quiet_until = clock() + STARTUP_GRACE
         self.lock = threading.RLock()
         self.work = threading.Lock()
         self.state = {"hosts": {}, "policies": {}, "checks": {}, "maintenance": {}, "maintained": 0,
@@ -398,6 +401,7 @@ class Core:
         h = self.host(name)
         with self.lock:
             self.state["job"] = None
+            self.quiet_until = max(self.quiet_until, self.clock() + STARTUP_GRACE)
             stats = h.setdefault("restarts", {"ok": 0, "failed": 0})
             stats["ok" if ok else "failed"] += 1
             stats["last"] = {"t": self.clock(), "ok": ok, "text": text}
@@ -595,8 +599,10 @@ class Core:
                 if m.get("successor"):
                     text += f". Alternative: {m['successor']}"
                 add(f"unmaintained:{image}", "warning", text)
+        # Während eines Host-Neustarts und kurz danach fahren Dienste noch hoch: dann keine Störung melden
+        starting = (snap.get("job") or {}).get("type") == "restart" or self.clock() < self.quiet_until
         for name, c in snap.get("checks", {}).items():
             # Erst nach mehreren Fehlversuchen in Folge melden, damit kurze Aussetzer keine Störung auslösen.
-            if not c["ok"] and c.get("fails", CHECK_FAILS) >= CHECK_FAILS:
+            if not c["ok"] and c.get("fails", CHECK_FAILS) >= CHECK_FAILS and not starting:
                 add(f"check:{name}", "error", f"{name} antwortet nicht ({c['detail']})")
         return out

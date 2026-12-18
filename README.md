@@ -37,7 +37,9 @@ Siehe [`deploy/docker-compose.yml`](deploy/docker-compose.yml). Die API ist durc
 
 Optionale `config.json` im Datenordner: `checks` (Liste aus `name`, `type` = `http`/`tcp`/`ping`, `target`), `exclude` (Containernamen), `night` (Beginn des Wartungsfensters, Standard `03:00`), `scan_hours`, `metrics_minutes`, `max_age_months`, `names` (Anzeigenamen für Hosts in Meldungen, z. B. `{"local": "Server"}`).
 
-Ein Prüfziel gilt erst nach drei Fehlversuchen in Folge (rund drei Minuten) als Störung. So lösen kurze Aussetzer keine Meldung aus.
+Ein Prüfziel gilt erst nach drei Fehlversuchen in Folge (rund drei Minuten) als Störung. So lösen kurze Aussetzer keine Meldung aus. Nach einem Host-Neustart und nach dem Start des Dienstes haben die Prüfziele 10 Minuten Anlaufzeit.
+
+Beim Neustart eines Hosts merkt sich der Dienst alle laufenden Container. Container ohne Neustart-Regel, die Docker danach nicht selbst startet, startet er wieder und nennt sie im Ergebnis. Laufende Container ohne Neustart-Regel erscheinen außerdem als Hinweis.
 
 Eigene Geräte: [Statusseite](docs/geraete-status.md).
 
