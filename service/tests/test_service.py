@@ -78,8 +78,9 @@ class Pure(unittest.TestCase):
         self.assertEqual(got["level"], "ungepflegt")
 
     def test_os_support(self):
-        cycles = [{"cycle": "13", "eol": "2028-08-09", "extendedSupport": "2030-06-30"},
-                  {"cycle": "12", "eol": "2026-06-10", "extendedSupport": "2028-06-30"}]
+        # Werte wie bei endoflife.date: extendedSupport ist bezahlter Support und zählt nicht
+        cycles = [{"cycle": "13", "eol": "2030-06-30", "extendedSupport": "2035-06-30"},
+                  {"cycle": "12", "eol": "2028-06-30", "extendedSupport": "2033-06-30"}]
         got = os_support("debian", "12", NOW, lambda url, token=None: cycles)
         self.assertEqual(got["eol"], "2028-06-30")
         ubuntu = [{"cycle": "26.04", "eol": "2031-05-29", "extendedSupport": "2036-04-01"}]

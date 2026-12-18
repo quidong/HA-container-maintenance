@@ -130,8 +130,8 @@ def os_support(os_id, version, now=None, fetcher=fetch):
         return None
     for cycle in cycles:
         if str(cycle.get("cycle")) == str(version) or str(version).startswith(str(cycle.get("cycle")) + "."):
-            eol = cycle.get("extendedSupport") if product == "debian" and isinstance(cycle.get("extendedSupport"), str) else None
-            eol = eol or cycle.get("eol")
+            # "eol" = Ende der freien Sicherheitsupdates; "extendedSupport" ist bezahlter Support
+            eol = cycle.get("eol")
             if not isinstance(eol, str):
                 return {"eol": None, "days_left": None}
             left = (datetime.fromisoformat(eol).replace(tzinfo=timezone.utc) - now).days
