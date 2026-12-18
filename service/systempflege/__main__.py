@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import threading
 from pathlib import Path
 
@@ -27,5 +28,10 @@ server = make_server(core, os.environ.get("API_TOKEN", ""), int(os.environ.get("
 if not core.configured:
     core.log("PORTAINER_URL und PORTAINER_TOKEN fehlen")
 threading.Thread(target=core.loop, daemon=True).start()
+# Docker beendet mit SIGTERM; ohne Handler wartet es 10 s und tötet den Prozess. Beim Neuausrollen
+# hielt der alte Container so den Port, und der neue startete ohne Netz.
+signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
 core.log("Systempflege gestartet")
 server.serve_forever()
+server.server_close()
+core.log("Systempflege beendet")

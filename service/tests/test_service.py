@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -309,6 +310,34 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(call("/api/containers/update", {"targets": []})[0], 400)
         with self.assertRaises(SystemExit):
             make_server(self.core, "kurz", 0)
+
+
+class StopTest(unittest.TestCase):
+    def test_sigterm_stops_quickly(self):
+        """Docker beendet mit SIGTERM; der Dienst muss sofort aufhören und den Port freigeben."""
+        import signal, socket, subprocess, sys, tempfile, time
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, DATA_DIR=tmp, API_TOKEN="x" * 24, PORT=str(port), SECRETS_FILE=tmp + "/none")
+            env.pop("PORTAINER_URL", None)
+            proc = subprocess.Popen([sys.executable, "-m", "systempflege"], cwd=Path(__file__).parent.parent,
+                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                for _ in range(50):
+                    try:
+                        urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+                start = time.monotonic()
+                proc.send_signal(signal.SIGTERM)
+                out, _ = proc.communicate(timeout=8)
+            finally:
+                proc.kill()
+            self.assertLess(time.monotonic() - start, 5)
+            self.assertIn("Systempflege beendet", out)
 
 
 if __name__ == "__main__":
