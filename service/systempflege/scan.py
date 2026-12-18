@@ -67,6 +67,8 @@ class Scanner:
             "running": bool(info["State"].get("Running")),
             "state": info["State"].get("Status", ""),
             "health": (info["State"].get("Health") or {}).get("Status", ""),
+            # Docker setzt das Kennzeichen, wenn der Kernel den Container wegen Speichermangel beendet hat
+            "oom": bool(info["State"].get("OOMKilled")),
             "restart_policy": (info.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name", ""),
             "stack": labels.get("com.docker.compose.project", ""),
             "excluded": name in self.exclude or str(labels.get(OPT_OUT, "")).lower() == "false",

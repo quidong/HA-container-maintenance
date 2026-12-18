@@ -38,7 +38,8 @@ STATE = {
                    {"name": "web", "status": "update", "running": True, "kind": "app", "image": "nginx:alpine",
                     "version": "1.27", "created": "2026-01-02", "tag": "alpine", "excluded": False, "state": "running"},
                    {"name": "db", "status": "aktuell", "running": True, "kind": "db", "image": "postgres:16",
-                    "version": "", "created": "2026-11-01", "tag": "16", "excluded": False, "state": "running"}]},
+                    "version": "", "created": "2026-11-01", "tag": "16", "excluded": False, "state": "running",
+                    "health": "unhealthy"}]},
         "vm": {"name": "vm", "ep": 5, "online": False, "policy": {"os_updates": "security", "restart": "auto"},
                "containers": []},
     },
@@ -96,6 +97,10 @@ async def test_entities(hass: HomeAssistant, aioclient_mock):
     assert upd.state == "on" and upd.attributes["installed_version"] == "1.27"
     assert hass.states.get(eid(hass, "update", "_pi_db_image")).state == "off"
     assert hass.states.get(eid(hass, "binary_sensor", "_stoerung")).state == "off"
+    assert hass.states.get(eid(hass, "sensor", "_pi_db_systemzustand")).state == "unhealthy"
+    reg = er.async_get(hass)
+    assert not [e for e in reg.entities.values() if e.unique_id.endswith("_pi_web_systemzustand")], \
+        "ohne Healthcheck kein Zustandssensor"
 
 
 async def test_actions(hass: HomeAssistant, aioclient_mock):

@@ -80,6 +80,14 @@
       },
       "speicher": {
         "name": "Storage {name}"
+      },
+      "systemzustand": {
+        "name": "Health",
+        "state": {
+          "healthy": "Healthy",
+          "unhealthy": "Unhealthy",
+          "starting": "Starting"
+        }
       }
     },
     "binary_sensor": {

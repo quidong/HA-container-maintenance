@@ -217,6 +217,13 @@ class Core:
             self.state["failures"] = (self.state["failures"] + [{"t": self.clock(), "text": text}])[-20:]
 
     # --- Watchdog ------------------------------------------------------
+    def _mark_oom(self, host, cname):
+        with self.lock:
+            for c in self.state["hosts"].get(host, {}).get("containers", []):
+                if c["name"] == cname and not c.get("oom"):
+                    c["oom"] = True
+                    self.log(f"{cname} ({host}) wurde wegen Speichermangel beendet")
+
     def watchdog(self):
         """Startet Container neu, die laufen sollten. Nicht während Updates oder Neustarts."""
         if self.work.locked():
@@ -240,6 +247,8 @@ class Core:
                     info = self.p.inspect(ep, item["Id"])
                 except ApiError:
                     continue
+                if info["State"].get("OOMKilled"):
+                    self._mark_oom(name, cname)
                 policy = info["HostConfig"]["RestartPolicy"]["Name"]
                 if policy not in WATCH_POLICIES or cname in (self.opt.get("exclude") or []):
                     continue
@@ -657,6 +666,10 @@ class Core:
             for vm in h.get("vms", []) if not host_starting and h.get("online", True) else []:
                 if vm.get("onboot") and not vm["running"]:
                     add(f"vm:{name}:{vm['vmid']}", "error", f"VM {vm['name']} ({label}) läuft nicht", name)
+            for c in h.get("containers", []):
+                if c.get("oom"):
+                    add(f"oom:{name}:{c['name']}", "error",
+                        f"{c['name']} ({label}) wurde wegen Speichermangel beendet", name)
             for c in h.get("containers", []):
                 if c.get("running") and c.get("restart_policy") in ("no", "", None) \
                         and c["name"] not in (self.opt.get("exclude") or []):

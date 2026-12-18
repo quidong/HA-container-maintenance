@@ -248,6 +248,20 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.core.set_policy("pi", os_updates="alles")
 
+    def test_out_of_memory(self):
+        self.core.scan_containers()
+        self.core.quiet_until = 0
+        app = self.f.hosts[5]["containers"]["app"]
+        app["State"] = {"Running": False, "Status": "exited", "ExitCode": 137, "OOMKilled": True}
+        self.core.watchdog()
+        issue = {i["key"]: i for i in self.core.snapshot()["issues"]}.get("oom:vm:app")
+        self.assertIsNotNone(issue, "Speichermangel wird gemeldet")
+        self.assertEqual(issue["level"], "error")
+        self.assertIn("app", self.f.started, "und der Watchdog startet den Container wieder")
+        app["State"] = {"Running": True, "Status": "running", "OOMKilled": False}
+        self.core.scan_containers()
+        self.assertNotIn("oom:vm:app", {i["key"] for i in self.core.snapshot()["issues"]}, "nach dem Neustart erledigt")
+
     def test_watchdog(self):
         self.core.scan_containers()
         self.f.hosts[5]["containers"]["app"]["State"] = {"Running": False, "Status": "exited", "ExitCode": 1}
