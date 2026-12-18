@@ -1,0 +1,172 @@
+from datetime import datetime, timedelta, timezone
+
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
+from homeassistant.util import dt as dt_util
+
+from .entity import HostEntity, ServiceEntity, slug
+from .platform import setup_dynamic
+
+
+async def async_setup_entry(hass, entry, async_add_entities):
+    c = entry.runtime_data
+
+    def host(name, h):
+        out = [HostValue(c, name, k) for k in HostValue.KEYS]
+        for d in ((h.get("system") or {}).get("metrics") or {}).get("disks", []):
+            out.append(Disk(c, name, d["mount"]))
+        return out
+    setup_dynamic(entry, async_add_entities,
+                  lambda: [Issues(c), Status(c), Updates(c), LastScan(c)], host)
+
+
+class Issues(ServiceEntity, SensorEntity):
+    _attr_icon = "mdi:clipboard-alert-outline"
+
+    def __init__(self, c):
+        super().__init__(c, "hinweise")
+
+    @property
+    def native_value(self):
+        return len(self.coordinator.data.get("issues", []))
+
+    @property
+    def extra_state_attributes(self):
+        return {"liste": [{"stufe": i["level"], "text": i["text"], "host": i["host"]}
+                          for i in self.coordinator.data.get("issues", [])],
+                "fehler": [f["text"] for f in self.coordinator.data.get("failures", [])[-5:]]}
+
+
+class Status(ServiceEntity, SensorEntity):
+    _attr_icon = "mdi:progress-wrench"
+
+    def __init__(self, c):
+        super().__init__(c, "status")
+
+    @property
+    def native_value(self):
+        d = self.coordinator.data
+        if not d.get("configured"):
+            return "nicht eingerichtet"
+        return (d.get("busy") or "bereit")[:250]
+
+    @property
+    def extra_state_attributes(self):
+        return {"protokoll": [f"{datetime.fromtimestamp(x['t']).strftime('%d.%m. %H:%M')} {x['text']}"
+                              for x in self.coordinator.data.get("log", [])[-15:]][::-1],
+                "fehler": self.coordinator.data.get("error")}
+
+
+class Updates(ServiceEntity, SensorEntity):
+    _attr_icon = "mdi:package-up"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, c):
+        super().__init__(c, "container_updates")
+
+    @property
+    def native_value(self):
+        return sum(1 for h in self.coordinator.data.get("hosts", {}).values()
+                   for x in h.get("containers", []) if x["status"] == "update")
+
+
+class LastScan(ServiceEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, c):
+        super().__init__(c, "letzte_pruefung")
+
+    @property
+    def native_value(self):
+        t = self.coordinator.data.get("scanned")
+        return datetime.fromtimestamp(t, timezone.utc) if t else None
+
+
+class HostValue(HostEntity, SensorEntity):
+    KEYS = ("cpu", "ram", "temperatur", "laufzeit", "updates", "sicherheitsupdates", "betriebssystem",
+            "updates_bis", "container_updates", "neustarts_ok")
+    UNITS = {"cpu": PERCENTAGE, "ram": PERCENTAGE, "temperatur": UnitOfTemperature.CELSIUS}
+
+    def __init__(self, c, host, key):
+        super().__init__(c, host, key)
+        self.key = key
+        self._attr_native_unit_of_measurement = self.UNITS.get(key)
+        if key in ("cpu", "ram", "temperatur", "updates", "sicherheitsupdates", "container_updates"):
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+        if key == "temperatur":
+            self._attr_device_class = SensorDeviceClass.TEMPERATURE
+        if key in ("laufzeit",):
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        if key == "updates_bis":
+            self._attr_device_class = SensorDeviceClass.DATE
+        if key in ("betriebssystem", "laufzeit", "updates_bis", "neustarts_ok"):
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self):
+        s, m = self.system, self.system.get("metrics") or {}
+        p = s.get("packages") or {}
+        match self.key:
+            case "cpu":
+                return m.get("cpu_pct")
+            case "ram":
+                return m.get("mem_pct")
+            case "temperatur":
+                return m.get("temp_c")
+            case "laufzeit":
+                if not s.get("uptime_s") or not self.data.get("system_time"):
+                    return None
+                boot = datetime.fromtimestamp(self.data["system_time"], timezone.utc) - timedelta(seconds=s["uptime_s"])
+                return boot.replace(second=0, microsecond=0)
+            case "updates":
+                return p.get("count")
+            case "sicherheitsupdates":
+                return p.get("security")
+            case "betriebssystem":
+                return s.get("os")
+            case "updates_bis":
+                eol = (self.data.get("os_support") or {}).get("eol")
+                return dt_util.parse_date(eol) if eol else None
+            case "container_updates":
+                return sum(1 for x in self.data.get("containers", []) if x["status"] == "update")
+            case "neustarts_ok":
+                return (self.data.get("restarts") or {}).get("ok", 0)
+
+    @property
+    def extra_state_attributes(self):
+        if self.key == "updates":
+            p = self.system.get("packages") or {}
+            return {"pakete": p.get("names", [])[:50],
+                    "paketlisten_vom": datetime.fromtimestamp(p["lists_time"]).isoformat() if p.get("lists_time") else None}
+        if self.key == "neustarts_ok":
+            r = self.data.get("restarts") or {}
+            return {"fehlgeschlagen": r.get("failed", 0), "zuletzt": (r.get("last") or {}).get("text")}
+        if self.key == "betriebssystem":
+            return {"kernel": self.system.get("kernel")}
+        return None
+
+
+class Disk(HostEntity, SensorEntity):
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:harddisk"
+
+    def __init__(self, c, host, mount):
+        super().__init__(c, host, f"platte_{slug(mount)}")
+        self.mount = mount
+        self._attr_translation_key = "platte"
+        self._attr_translation_placeholders = {"mount": mount}
+
+    def _disk(self):
+        return next((d for d in ((self.system.get("metrics") or {}).get("disks", [])) if d["mount"] == self.mount), None)
+
+    @property
+    def native_value(self):
+        d = self._disk()
+        return d["pct"] if d else None
+
+    @property
+    def extra_state_attributes(self):
+        d = self._disk()
+        return {"groesse_gb": d["size_gb"]} if d else None

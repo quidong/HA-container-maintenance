@@ -1,0 +1,50 @@
+from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
+
+from .entity import ContainerEntity
+from .platform import setup_dynamic
+
+
+async def async_setup_entry(hass, entry, async_add_entities):
+    c = entry.runtime_data
+    setup_dynamic(entry, async_add_entities, None, None,
+                  lambda host, x: [ContainerUpdate(c, host, x["name"])])
+
+
+class ContainerUpdate(ContainerEntity, UpdateEntity):
+    _attr_supported_features = UpdateEntityFeature.INSTALL
+
+    def __init__(self, c, host, name):
+        super().__init__(c, host, name, "image")
+
+    @property
+    def installed_version(self):
+        x = self.container
+        return x.get("version") or x.get("created") or x.get("tag") or "installiert"
+
+    @property
+    def latest_version(self):
+        x = self.container
+        if x.get("status") == "update":
+            return "neues Image"
+        return self.installed_version
+
+    @property
+    def in_progress(self):
+        busy = (self.coordinator.data or {}).get("busy") or ""
+        return f"{self.cname} ({self.host})" in busy
+
+    @property
+    def release_summary(self):
+        x = self.container
+        notes = {"eigen": "Eigenes oder privates Image, Updates nicht prüfbar.", "fixiert": "Feste Version (Digest).",
+                 "fehler": f"Nicht prüfbar: {x.get('note', '')}"}
+        return notes.get(x.get("status"))
+
+    @property
+    def extra_state_attributes(self):
+        x = self.container
+        return {"image": x.get("image"), "art": x.get("kind"), "pruefstatus": x.get("status"),
+                "ausgenommen": x.get("excluded")}
+
+    async def async_install(self, version, backup, **kwargs):
+        await self.coordinator.action("/api/containers/update", {"targets": [[self.host, self.cname]]})

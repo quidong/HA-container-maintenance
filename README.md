@@ -9,7 +9,11 @@ Wartung für das Heimnetz, bestehend aus zwei Teilen:
   - Watchdog für gestoppte Container, wöchentliches Aufräumen alter Images
   - Pflege-Check: archivierte oder lange nicht aktualisierte Images, Ende der Sicherheitsupdates des Betriebssystems
   - Kennzahlen je Host (CPU, RAM, Platten, Temperatur, RAID, Unterspannung beim Raspberry Pi) und Erreichbarkeit (HTTP, TCP, Ping)
-- **Home-Assistant-Integration** (folgt): zeigt alles als Geräte und Entitäten in Home Assistant.
+- **Home-Assistant-Integration** (`custom_components/systempflege`): ein Gerät pro Host und Container mit Sensoren, Update-Entitäten, Knöpfen und Regeln; seltene Dinge (ungepflegte Images, Ende der OS-Updates, fehlgeschlagener Neustart) erscheinen als Reparatur-Hinweis.
+
+## Integration installieren
+
+In HACS dieses Repository als benutzerdefiniertes Repository (Typ Integration) hinzufügen, „Systempflege“ herunterladen, Home Assistant neu starten und unter Einstellungen > Geräte & Dienste die Integration mit Adresse und API-Token des Dienstes einrichten.
 
 ## Wie Betriebssystem-Updates ohne SSH funktionieren
 
@@ -38,7 +42,8 @@ Eigene Geräte: [Statusseite](docs/geraete-status.md).
 ## Tests
 
 ```bash
-service/run_tests.sh
+service/run_tests.sh                                   # Dienst, nur Python nötig
+pip install pytest-homeassistant-custom-component && pytest   # Integration
 ```
 
 ## Lizenz

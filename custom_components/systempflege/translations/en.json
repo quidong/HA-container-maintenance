@@ -1,0 +1,151 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Systempflege",
+        "description": "Address of the Systempflege service and API token (found in secrets.env on its host).",
+        "data": {
+          "url": "Address",
+          "token": "API token"
+        },
+        "data_description": {
+          "url": "e.g. http://<IP>:8100"
+        }
+      },
+      "reauth_confirm": {
+        "title": "New API token",
+        "data": {
+          "token": "API token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach the service",
+      "invalid_auth": "Token rejected"
+    },
+    "abort": {
+      "already_configured": "Already configured",
+      "reauth_successful": "Token updated"
+    }
+  },
+  "issues": {
+    "hinweis": {
+      "title": "Systempflege",
+      "description": "{text}"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "hinweise": {
+        "name": "Notices"
+      },
+      "status": {
+        "name": "Status"
+      },
+      "container_updates": {
+        "name": "Container updates"
+      },
+      "letzte_pruefung": {
+        "name": "Last check"
+      },
+      "cpu": {
+        "name": "CPU"
+      },
+      "ram": {
+        "name": "Memory"
+      },
+      "temperatur": {
+        "name": "Temperature"
+      },
+      "laufzeit": {
+        "name": "Started"
+      },
+      "updates": {
+        "name": "Package updates"
+      },
+      "sicherheitsupdates": {
+        "name": "Security updates"
+      },
+      "betriebssystem": {
+        "name": "Operating system"
+      },
+      "updates_bis": {
+        "name": "Security updates until"
+      },
+      "neustarts_ok": {
+        "name": "Successful restarts"
+      },
+      "platte": {
+        "name": "Usage {mount}"
+      }
+    },
+    "binary_sensor": {
+      "stoerung": {
+        "name": "Problem"
+      },
+      "pruefung": {
+        "name": "{name}"
+      },
+      "erreichbar": {
+        "name": "Reachable"
+      },
+      "neustart_noetig": {
+        "name": "Restart required"
+      },
+      "unterspannung": {
+        "name": "Undervoltage"
+      },
+      "raid": {
+        "name": "RAID"
+      },
+      "laeuft": {
+        "name": "Running"
+      }
+    },
+    "button": {
+      "jetzt_pruefen": {
+        "name": "Check now"
+      },
+      "pflege_check": {
+        "name": "Maintenance check"
+      },
+      "images_aufraeumen": {
+        "name": "Remove old images"
+      },
+      "sicherheitsupdates_einspielen": {
+        "name": "Install security updates"
+      },
+      "alle_updates_einspielen": {
+        "name": "Install all package updates"
+      },
+      "host_neustarten": {
+        "name": "Restart"
+      },
+      "container_neustarten": {
+        "name": "Restart"
+      }
+    },
+    "select": {
+      "regel_os_updates": {
+        "name": "Package updates",
+        "state": {
+          "manual": "Button only",
+          "security": "Security updates at night",
+          "all": "All updates at night"
+        }
+      },
+      "regel_restart": {
+        "name": "Restart",
+        "state": {
+          "notify": "Notify only",
+          "auto": "Automatic at night"
+        }
+      }
+    },
+    "update": {
+      "image": {
+        "name": "Image"
+      }
+    }
+  }
+}
