@@ -30,6 +30,7 @@ class Core:
         self.sleep, self.clock, self.now = sleep, clock, now
         # Auch der Dienst selbst startet oft gerade nach einem Neustart seines Hosts
         self.quiet_until = clock() + STARTUP_GRACE
+        self.save_lock = threading.Lock()
         self.lock = threading.RLock()
         self.work = threading.Lock()
         self.state = {"hosts": {}, "policies": {}, "checks": {}, "maintenance": {}, "maintained": 0,
@@ -56,11 +57,13 @@ class Core:
             self.state["log"] = (self.state["log"] + [{"t": self.clock(), "text": text}])[-300:]
 
     def save(self):
-        with self.lock:
-            text = json.dumps(self.state)
-        tmp = self.data / "state.tmp"
-        tmp.write_text(text)
-        os.replace(tmp, self.data / "state.json")
+        # Eigene Sperre: mehrere Anfragen gleichzeitig dürfen sich die temporäre Datei nicht teilen
+        with self.save_lock:
+            with self.lock:
+                text = json.dumps(self.state)
+            tmp = self.data / "state.tmp"
+            tmp.write_text(text)
+            os.replace(tmp, self.data / "state.json")
 
     def host(self, name):
         with self.lock:

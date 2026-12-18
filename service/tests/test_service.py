@@ -314,6 +314,27 @@ class ServiceTest(unittest.TestCase):
         self.ft.t += core_mod.STARTUP_GRACE + 1
         self.assertIn("check:tot", keys())
 
+    def test_parallel_policy_changes(self):
+        """HA ändert die Regeln aller Hosts gleichzeitig: jeder Aufruf muss gespeichert werden."""
+        self.ready()
+        errors = []
+
+        def change(name, value):
+            try:
+                for _ in range(20):
+                    self.core.set_policy(name, os_updates=value, restart="notify")
+            except Exception as err:  # noqa: BLE001
+                errors.append(err)
+        threads = [Thread(target=change, args=(n, v)) for n, v in (("pi", "all"), ("vm", "security"))] * 1
+        threads += [Thread(target=change, args=("pi", "all")) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        saved = json.loads((Path(self.tmp.name) / "state.json").read_text())
+        self.assertEqual(saved["policies"]["vm"]["os_updates"], "security")
+
     def test_display_names(self):
         self.core.opt["names"] = {"pi": "Raspberry Pi (Server)"}
         snap = {"hosts": {"pi": {"online": False}, "vm": {"online": False}}}
