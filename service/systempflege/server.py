@@ -68,7 +68,7 @@ def make_server(core, token, port=8100):
             if path == "/api/maintenance":
                 return core.start("Pflege-Check", core.check_maintenance)
             if path == "/api/prune":
-                return core.start("Images aufräumen", core.prune)
+                return core.start("Alle ungenutzten Images entfernen", core.prune, True)
             if path == "/api/containers/update":
                 todo = core.select(body["targets"])
                 if not todo:

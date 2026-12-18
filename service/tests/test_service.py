@@ -289,6 +289,40 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.core.state["failures"], [])
         self.assertEqual([x["text"] for x in self.core.state["log"]], ["Protokoll geleert"])
 
+    def test_unused_images_counted(self):
+        old, new = time.time() - 3 * 86400, time.time() - 3600
+        self.f.hosts[3]["extra_images"] = [{"Id": "sha256:alt1", "Size": 300 * 1048576, "Created": old},
+                                           {"Id": "sha256:alt2", "Size": 200 * 1048576, "Created": old},
+                                           {"Id": "sha256:frisch", "Size": 50 * 1048576, "Created": new}]
+        self.core.scan_containers()
+        pi = self.core.state["hosts"]["pi"]["images_unused"]
+        self.assertEqual(pi, {"count": 3, "bytes": 550 * 1048576, "old": 2}, "benutzte Images zählen nicht")
+        self.assertEqual(self.core.state["hosts"]["vm"]["images_unused"], {"count": 0, "bytes": 0, "old": 0})
+        self.f.hosts[5]["images_fail"] = True
+        self.core.scan_containers()
+        vm = self.core.state["hosts"]["vm"]
+        self.assertTrue(vm["online"], "ohne Image-Liste bleibt der Host erreichbar")
+        self.assertIsNone(vm["images_unused"])
+        self.f.hosts[3]["extra_images"] = []
+        self.core.prune(everything=True)
+        filters = [p for m, p in self.f.calls if "/images/prune" in p][-1]
+        self.assertNotIn("until", filters, "von Hand: alle ungenutzten")
+        self.core.prune()
+        filters = [p for m, p in self.f.calls if "/images/prune" in p][-1]
+        self.assertIn("until", filters, "nachts: nur älter als 24 h")
+        self.assertEqual(self.core.state["hosts"]["pi"]["images_unused"]["count"], 0, "nach dem Aufräumen neu gezählt")
+
+    def test_prune_every_night(self):
+        count = lambda: len([p for m, p in self.f.calls if "/images/prune" in p])
+        self.core._nightly()
+        first = count()
+        self.assertGreater(first, 0, "erste Nacht: aufgeräumt")
+        self.core._nightly()
+        self.assertEqual(count(), first, "nicht zweimal in derselben Nacht")
+        self.ft.t += 86400
+        self.core._nightly()
+        self.assertGreater(count(), first, "nächste Nacht wieder")
+
     def test_watchdog(self):
         self.core.scan_containers()
         self.f.hosts[5]["containers"]["app"]["State"] = {"Running": False, "Status": "exited", "ExitCode": 1}

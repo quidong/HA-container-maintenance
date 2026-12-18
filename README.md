@@ -6,7 +6,7 @@ Wartung für das Heimnetz, bestehend aus zwei Teilen:
   - Container-Updates, auch für Portainer selbst und seine Agenten
   - Betriebssystem-Updates (apt) mit Regel je Host: nur per Knopf, Sicherheitsupdates automatisch oder alles automatisch
   - Neustart nach Kernel-Updates, je Host nur melden oder nachts automatisch, jeweils mit Nachkontrolle, ob Host und Container wieder laufen
-  - Watchdog für gestoppte Container, wöchentliches Aufräumen alter Images
+  - Watchdog für gestoppte Container; jede Nacht werden ungenutzte Images älter als 24 h entfernt, von Hand (`/api/prune`) alle ungenutzten. Die Anzahl ungenutzter Images je Host zeigt der Sensor „Alte Images“
   - Pflege-Check: archivierte oder lange nicht aktualisierte Images, Ende der Sicherheitsupdates des Betriebssystems
   - Kennzahlen je Host (CPU, RAM, Platten, Temperatur, RAID, Unterspannung beim Raspberry Pi) und Erreichbarkeit (HTTP, TCP, Ping)
 - **Home-Assistant-Integration** (`custom_components/systempflege`): ein Gerät pro Host und Container mit Sensoren, Update-Entitäten, Knöpfen und Regeln; seltene Dinge (ungepflegte Images, Ende der OS-Updates, fehlgeschlagener Neustart) erscheinen als Reparatur-Hinweis.
@@ -62,7 +62,8 @@ Siehe [`deploy/docker-compose.yml`](deploy/docker-compose.yml). Die API ist durc
 | POST | `/api/os/update` | `{"host": …, "kind": "security" \| "all"}` |
 | POST | `/api/host/restart` | `{"host": …}` |
 | POST | `/api/host/policy` | `{"host": …, "os_updates": "manual" \| "security" \| "all", "restart": "notify" \| "auto"}` |
-| POST | `/api/maintenance`, `/api/prune` | Pflege-Check, Images aufräumen |
+| POST | `/api/maintenance`, `/api/prune` | Pflege-Check, alle ungenutzten Images entfernen |
+| POST | `/api/log/clear` | Protokoll und Fehlerliste leeren |
 
 Optionale `config.json` im Datenordner: `checks` (Liste aus `name`, `type` = `http`/`tcp`/`ping`, `target`), `exclude` (Containernamen), `night` (Beginn des Wartungsfensters, Standard `03:00`), `scan_hours`, `metrics_minutes`, `max_age_months`, `names` (Anzeigenamen für Hosts in Meldungen, z. B. `{"local": "Server"}`).
 

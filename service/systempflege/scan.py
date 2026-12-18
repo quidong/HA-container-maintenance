@@ -1,4 +1,5 @@
 """Ermittelt für alle Container aller Hosts, ob es ein neueres Image gibt."""
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .images import kind, parse
@@ -8,6 +9,8 @@ HELPER = "systempflege-helfer"
 DOCKER_TYPES = (1, 2, 4)  # lokal, Agent, Edge-Agent
 OPT_OUT = "com.centurylinklabs.watchtower.enable"
 
+
+PRUNE_AGE = 24 * 3600  # wie der Filter until=24h beim nächtlichen Aufräumen
 
 class Scanner:
     def __init__(self, portainer, exclude=()):
@@ -25,10 +28,12 @@ class Scanner:
         for host in hosts:
             for c in host["containers"]:
                 c.pop("_local", None)
+                c.pop("_image", None)
         return hosts
 
     def _host(self, ep):
         host = {"id": ep["Id"], "name": ep["Name"], "online": True, "error": None, "containers": []}
+        used = set()
         try:
             for item in self.p.containers(ep["Id"]):
                 try:
@@ -39,6 +44,8 @@ class Scanner:
                     raise
                 if c["name"] != HELPER:
                     host["containers"].append(c)
+                used.add(c["_image"])
+            host["images_unused"] = self._unused_images(ep["Id"], used)
         except ApiError as err:
             host.update(online=False, error=str(err), containers=[])
         host["containers"].sort(key=lambda c: c["name"].lower())
@@ -78,7 +85,19 @@ class Scanner:
             "status": "fixiert" if ref is None or ref.pinned else "offen",
             "note": "",
             "_local": local,
+            "_image": info["Image"],
         }
+
+    def _unused_images(self, ep, used):
+        """Images ohne Container (was das Aufräumen von Hand entfernt); "old": davon älter als 24 h (nachts)."""
+        cutoff = time.time() - PRUNE_AGE
+        try:
+            images = self.p.docker(ep, "GET", "/images/json") or []
+        except ApiError:
+            return None  # nur die Zählung fehlt, der Host bleibt erreichbar
+        unused = [i for i in images if i["Id"] not in used]
+        return {"count": len(unused), "bytes": sum(i.get("Size") or 0 for i in unused),
+                "old": sum(1 for i in unused if (i.get("Created") or 0) < cutoff)}
 
     def _digests(self, hosts):
         """Fragt jedes Image nur einmal ab, auch wenn es auf vielen Hosts läuft."""

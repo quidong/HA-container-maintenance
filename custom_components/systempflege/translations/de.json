@@ -88,6 +88,9 @@
           "unhealthy": "Gestört",
           "starting": "Startet"
         }
+      },
+      "alte_images": {
+        "name": "Alte Images"
       }
     },
     "binary_sensor": {

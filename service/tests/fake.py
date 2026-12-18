@@ -136,6 +136,11 @@ class FakePortainer:
         cs = host["containers"]
         if path == "/containers/json":
             return 200, [{"Id": c["Id"], "Names": [c["Name"]], "State": c["State"]["Status"]} for c in cs.values()]
+        if path == "/images/json":
+            if host.get("images_fail"):
+                return 500, {"message": "kaputt"}
+            used = [{"Id": c["Image"], "Size": 10 * 1048576, "Created": 1_700_000_000} for c in cs.values()]
+            return 200, used + host.get("extra_images", [])
         if path == "/images/prune":
             return 200, {"SpaceReclaimed": 5 * 1048576}
         if path == "/containers/create":

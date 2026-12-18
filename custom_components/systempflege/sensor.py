@@ -18,7 +18,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
             out.append(Disk(c, name, d["mount"]))
         return out
     setup_dynamic(entry, async_add_entities,
-                  lambda: [Issues(c), Status(c), Updates(c), LastScan(c)], host,
+                  lambda: [Issues(c), Status(c), Updates(c), LastScan(c), UnusedImages(c)], host,
                   container=lambda host, x: [Health(c, host, x["name"])] if x.get("health") else [],
                   vm=lambda host, v: [VmValue(c, host, v, k) for k in VmValue.KEYS],
                   storage=lambda host, st: [Storage(c, host, st["name"])])
@@ -243,3 +243,29 @@ class Health(ContainerEntity, SensorEntity):
     def native_value(self):
         value = self.container.get("health")
         return value if value in self._attr_options else None
+
+
+class UnusedImages(ServiceEntity, SensorEntity):
+    """Images ohne Container auf allen Hosts (was „Alte Images entfernen“ löscht)."""
+    _attr_icon = "mdi:layers-remove"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, c):
+        super().__init__(c, "alte_images")
+
+    def _hosts(self):
+        return {n: h["images_unused"] for n, h in self.coordinator.data.get("hosts", {}).items()
+                if h.get("images_unused")}
+
+    @property
+    def native_value(self):
+        hosts = self._hosts()
+        return sum(x["count"] for x in hosts.values()) if hosts else None
+
+    @property
+    def extra_state_attributes(self):
+        hosts = self._hosts()
+        gb = lambda b: round(b / 1024 ** 3, 1)
+        return {"groesse_gb": gb(sum(x["bytes"] for x in hosts.values())),
+                "aelter_24h": sum(x.get("old", 0) for x in hosts.values()),
+                "je_host": {n: f"{x['count']} ({gb(x['bytes'])} GB)" for n, x in sorted(hosts.items()) if x["count"]}}

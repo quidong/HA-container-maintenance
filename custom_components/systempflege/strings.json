@@ -88,6 +88,9 @@
           "unhealthy": "Unhealthy",
           "starting": "Starting"
         }
+      },
+      "alte_images": {
+        "name": "Unused images"
       }
     },
     "binary_sensor": {

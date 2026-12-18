@@ -170,6 +170,7 @@ class Core:
                 entry.update(ep=h["id"], online=h["online"], error=h["error"])
                 if h["online"]:
                     entry["containers"] = h["containers"]
+                    entry["images_unused"] = h.get("images_unused")
         self.log(f"Container geprüft: {len(self._containers('update'))} Updates")
 
     def _containers(self, status=None):
@@ -568,8 +569,10 @@ class Core:
         bad = sum(1 for v in result.values() if v["level"] == "ungepflegt")
         self.log(f"Pflege-Check fertig: {bad} von {len(result)} Images ungepflegt")
 
-    def prune(self):
-        filters = urllib.parse.quote(json.dumps({"dangling": ["false"], "until": ["24h"]}))
+    def prune(self, everything=False):
+        """Ungenutzte Images entfernen. Nachts nur ältere als 24 h, von Hand (everything) alle."""
+        wanted = {"dangling": ["false"]} if everything else {"dangling": ["false"], "until": ["24h"]}
+        filters = urllib.parse.quote(json.dumps(wanted))
         with self.lock:
             eps = [(n, h["ep"]) for n, h in self.state["hosts"].items() if h.get("online") and "ep" in h]
         for name, ep in eps:
@@ -581,6 +584,7 @@ class Core:
                 self.log(f"{name}: Aufräumen fehlgeschlagen: {err}")
         with self.lock:
             self.state["pruned"] = self.clock()
+        self.scan_containers()  # Anzahl alter Images neu zählen
 
     def run_checks(self):
         result = {}
@@ -635,7 +639,7 @@ class Core:
     def _nightly(self):
         self._cycle()
         self.night()
-        if self.now().weekday() == 6 and self.clock() - self.state.get("pruned", 0) > DAY:
+        if self.clock() - self.state.get("pruned", 0) > DAY / 2:  # jede Nacht
             self.prune()
 
     def loop(self):

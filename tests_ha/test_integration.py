@@ -24,6 +24,7 @@ STATE = {
     "failures": [],
     "hosts": {
         "pi": {"name": "pi", "ep": 3, "online": True, "system_time": 1797588316,
+               "images_unused": {"count": 3, "bytes": 3 * 1024 ** 3, "old": 2},
                "policy": {"os_updates": "manual", "restart": "notify"},
                "os_support": {"eol": "2028-06-30", "days_left": 559},
                "system": {"os": "Debian GNU/Linux 12", "kernel": "6.12", "uptime_s": 3600,
@@ -107,6 +108,8 @@ async def test_entities(hass: HomeAssistant, aioclient_mock):
     assert hass.states.get(eid(hass, "update", "_pi_db_image")).state == "off"
     assert hass.states.get(eid(hass, "binary_sensor", "_stoerung")).state == "off"
     assert hass.states.get(eid(hass, "sensor", "_pi_db_systemzustand")).state == "unhealthy"
+    alt = hass.states.get(eid(hass, "sensor", "_alte_images"))
+    assert alt.state == "3" and alt.attributes["groesse_gb"] == 3.0 and alt.attributes["je_host"] == {"pi": "3 (3.0 GB)"}
     reg = er.async_get(hass)
     assert not [e for e in reg.entities.values() if e.unique_id.endswith("_pi_web_systemzustand")], \
         "ohne Healthcheck kein Zustandssensor"
