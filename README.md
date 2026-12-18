@@ -27,6 +27,7 @@ Für Updates, Neustarts und Kennzahlen ruft der Dienst auf jedem Host das Skript
    curl -fsSL https://raw.githubusercontent.com/quidong/HA-container-maintenance/main/service/systempflege/host/install.sh \
      | sudo sh -s -- "<öffentlicher Schlüssel>" <IP des Dienstes>
    ```
+   Auf dem Host, auf dem der Dienst selbst läuft, kommt die Verbindung aus dem Docker-Netz. Dort als Adresse zusätzlich das Docker-Netz angeben, z. B. `<IP des Dienstes>,172.16.0.0/12`.
 3. In `/data/config.json` eintragen, Name wie der Portainer-Endpoint oder frei für Hosts ohne Portainer:
    ```json
    "hosts": {"server": {"ssh": "<adresse>"}, "kalender": {"ssh": "<adresse>"}}
