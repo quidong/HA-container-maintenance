@@ -73,6 +73,10 @@ class Scanner:
             "kind": kind(ref),
             "running": bool(info["State"].get("Running")),
             "state": info["State"].get("Status", ""),
+            "exit_code": info["State"].get("ExitCode"),
+            # veröffentlichte Ports am Host, auch bei gestopptem Container (für die Zuordnung der Prüfungen)
+            "ports": sorted({int(b["HostPort"]) for bs in ((info.get("HostConfig") or {}).get("PortBindings") or {}).values()
+                             for b in bs or [] if str(b.get("HostPort") or "").isdigit()}),
             "health": (info["State"].get("Health") or {}).get("Status", ""),
             # Docker setzt das Kennzeichen, wenn der Kernel den Container wegen Speichermangel beendet hat
             "oom": bool(info["State"].get("OOMKilled")),

@@ -5,6 +5,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+TIMEOUT = 20          # Sekunden für normale Anfragen
+PRUNE_TIMEOUT = 1800  # Images löschen kann auf großen Hosts viele Minuten dauern
+
 
 class ApiError(Exception):
     """status 0 = keine Verbindung."""
@@ -27,7 +30,8 @@ class Portainer:
             self.ctx.check_hostname = False
             self.ctx.verify_mode = ssl.CERT_NONE
 
-    def request(self, method, path, body=None, timeout=20, raw=False):
+    def request(self, method, path, body=None, timeout=None, raw=False):
+        timeout = timeout or TIMEOUT
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self.url + "/api" + path, data=data, method=method)
         req.add_header("X-API-Key", self.token)
@@ -62,8 +66,11 @@ class Portainer:
     def endpoints(self):
         return self.request("GET", "/endpoints?excludeSnapshots=true")
 
-    def docker(self, ep, method, path, body=None, timeout=20, raw=False):
+    def docker(self, ep, method, path, body=None, timeout=None, raw=False):
         return self.request(method, f"/endpoints/{ep}/docker{path}", body, timeout, raw)
+
+    def stacks(self):
+        return self.request("GET", "/stacks")
 
     def containers(self, ep):
         return self.docker(ep, "GET", "/containers/json?all=1")

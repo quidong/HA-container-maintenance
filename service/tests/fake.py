@@ -84,14 +84,15 @@ class FakePortainer:
         return ["error=unbekannt"]
 
     def add(self, eid, name, image, digest=OLD, running=True, labels=None, source="", health=None,
-            policy="unless-stopped", exit_code=1):
+            policy="unless-stopped", exit_code=1, ports=()):
         state = {"Running": running, "Status": "running" if running else "exited"}
         if health:
             state["Health"] = {"Status": health}
         self.hosts[eid]["containers"][name] = {
             "Id": f"{name}-1", "Name": "/" + name, "Image": digest, "RestartCount": 0,
             "Config": {"Image": image, "Labels": labels or {}}, "State": dict(state, ExitCode=exit_code),
-            "source": source, "policy": policy, "HostConfig": {"RestartPolicy": {"Name": policy}}}
+            "source": source, "policy": policy, "HostConfig": {"RestartPolicy": {"Name": policy},
+                                               "PortBindings": {f"{p}/tcp": [{"HostIp": "", "HostPort": str(p)}] for p in ports}}}
 
     def is_down(self, host):
         """Host fährt gerade neu: jede Anfrage zählt einen Schritt herunter, danach ist er (meist) zurück."""
@@ -120,6 +121,8 @@ class FakePortainer:
         url = urlparse(path)
         if url.path == "/api/endpoints":
             return 200, [{"Id": i, "Name": h["name"], "Type": h.get("type", 2)} for i, h in self.hosts.items()]
+        if url.path == "/api/stacks":
+            return 200, [{"Name": n, "Status": 2} for n in getattr(self, "stacks", [])]
         if url.path == "/api/backup":
             return 200, self.backup
         match = re.fullmatch(r"/api/endpoints/(\d+)/docker(/.*)", url.path)
@@ -142,6 +145,7 @@ class FakePortainer:
             used = [{"Id": c["Image"], "Size": 10 * 1048576, "Created": 1_700_000_000} for c in cs.values()]
             return 200, used + host.get("extra_images", [])
         if path == "/images/prune":
+            time.sleep(host.get("prune_delay", 0))  # großer Host: Docker braucht lange
             return 200, {"SpaceReclaimed": 5 * 1048576}
         if path == "/containers/create":
             cs[query["name"][0]] = {"Id": "h1", "Name": "/" + query["name"][0], "Image": NEW, "Cmd": body["Cmd"],

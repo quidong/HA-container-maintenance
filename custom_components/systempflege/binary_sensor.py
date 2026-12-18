@@ -61,7 +61,12 @@ class Check(ServiceEntity, BinarySensorEntity):
 
     @property
     def extra_state_attributes(self):
-        return {"ziel": self._c["target"], "art": self._c["type"], "antwort": self._c["detail"], "ms": self._c["ms"]}
+        return {"ziel": self._c["target"], "art": self._c["type"], "antwort": self._c["detail"], "ms": self._c["ms"],
+                "stack": self._c.get("stack"), "pausiert": bool(self._c.get("paused"))}
+
+    @property
+    def icon(self):
+        return "mdi:pause-circle-outline" if self._c and self._c.get("paused") else None
 
 
 class Online(HostEntity, BinarySensorEntity):

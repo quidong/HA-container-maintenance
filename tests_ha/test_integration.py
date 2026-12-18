@@ -256,3 +256,22 @@ async def test_proxmox_vms(hass: HomeAssistant, aioclient_mock):
     await hass.async_block_till_done()
     assert device(hass, "vm_pve_101") is None
     assert device(hass, "vm_pve_100")
+
+
+async def test_check_paused_and_removed(hass: HomeAssistant, aioclient_mock):
+    """Pausierte Prüfung (Stack gestoppt) zeigt es an; vom Dienst entfernte Prüfung verschwindet aus HA."""
+    state = copy.deepcopy(STATE)
+    state["checks"]["EOS"] = {"ok": False, "detail": "[Errno 111] Connection refused", "ms": None, "type": "tcp",
+                              "target": "10.0.0.5:8503", "stack": "eos", "paused": True}
+    await setup(hass, aioclient_mock, state)
+    eos = eid(hass, "binary_sensor", "_pruefung:eos")
+    st = hass.states.get(eos)
+    assert st.state == "off" and st.attributes["pausiert"] is True and st.attributes["stack"] == "eos"
+    assert st.attributes["icon"] == "mdi:pause-circle-outline"
+    web = eid(hass, "binary_sensor", "_pruefung:web")
+
+    mock_api(aioclient_mock, STATE)  # Dienst hat die Prüfung EOS entfernt
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
+    await hass.async_block_till_done()
+    assert er.async_get(hass).async_get(eos) is None
+    assert er.async_get(hass).async_get(web) is not None

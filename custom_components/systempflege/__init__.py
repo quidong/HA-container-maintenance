@@ -2,7 +2,7 @@
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_TOKEN, CONF_URL
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import Client
@@ -51,6 +51,15 @@ def remove_gone_containers(hass: HomeAssistant, entry: SystempflegeConfigEntry) 
     for device in dr.async_entries_for_config_entry(reg, entry.entry_id):
         if _gone(device, hosts):
             reg.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+    # Prüfungen, die der Dienst entfernt hat (Container gelöscht)
+    checks = (entry.runtime_data.data or {}).get("checks")
+    if checks is not None:
+        ents = er.async_get(hass)
+        prefix = f"{entry.entry_id}_pruefung:"
+        wanted = {slug(n) for n in checks}
+        for ent in er.async_entries_for_config_entry(ents, entry.entry_id):
+            if ent.unique_id.startswith(prefix) and ent.unique_id[len(prefix):] not in wanted:
+                ents.async_remove(ent.entity_id)
 
 
 def _vm_of(device, hosts: dict) -> tuple[str, int] | None:

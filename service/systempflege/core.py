@@ -8,12 +8,12 @@ import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .checks import check
+from .checks import check, target_address
 from .hostinfo import HostError, summarize
 from .remote import SshRunner, script_sha
 from .maintenance import Checker, os_support
 from .proxmox import Proxmox
-from .portainer import ApiError, Portainer
+from .portainer import PRUNE_TIMEOUT, ApiError, Portainer
 from .scan import DOCKER_TYPES, HELPER, Scanner
 from .updater import UpdateFailed, Updater
 
@@ -21,6 +21,7 @@ OS_POLICIES = ("manual", "security", "all")
 RESTART_POLICIES = ("notify", "auto")
 WATCH_POLICIES = ("always", "unless-stopped", "on-failure")
 CHECK_FAILS = 3  # Fehlversuche in Folge, bevor ein Prüfziel als Störung gilt
+CHECK_GONE_AFTER = 3600  # so lange muss der Container fehlen, bevor seine Prüfung entfällt
 STARTUP_GRACE = 600  # Sekunden nach einem Host-Neustart, in denen Prüfziele noch hochfahren dürfen
 LOG_DAYS = 14       # Protokoll
 FAILURE_DAYS = 7    # Fehlerliste
@@ -577,7 +578,7 @@ class Core:
             eps = [(n, h["ep"]) for n, h in self.state["hosts"].items() if h.get("online") and "ep" in h]
         for name, ep in eps:
             try:
-                res = self.p.docker(ep, "POST", f"/images/prune?filters={filters}") or {}
+                res = self.p.docker(ep, "POST", f"/images/prune?filters={filters}", timeout=PRUNE_TIMEOUT) or {}
                 freed = (res.get("SpaceReclaimed") or 0) // 1048576
                 self.log(f"{name}: ungenutzte Images entfernt, {freed} MB frei")
             except ApiError as err:
@@ -592,9 +593,92 @@ class Core:
         for item in self.opt.get("checks") or []:
             r = dict(check(item), type=item.get("type", "http"), target=item["target"])
             r["fails"] = 0 if r["ok"] else (before.get(item["name"]) or {}).get("fails", 0) + 1
+            owner = self._check_owner(item)
+            if owner:
+                r["stack"] = owner["stack"]
+                r["paused"] = not r["ok"] and self._stack_stopped(owner)
             result[item["name"]] = r
         with self.lock:
             self.state["checks"] = result
+        self._drop_deleted_checks(result)
+
+    def _drop_deleted_checks(self, result):
+        """Prüfungen von Diensten, deren Container gelöscht wurde (Stack existiert auch nicht mehr), entfernen.
+        Erst nach einer Stunde ohne Container, damit ein Neuaufbau des Stacks nichts löscht."""
+        now, gone = self.clock(), []
+        with self.lock:
+            since = self.state.setdefault("check_gone", {})
+        owners = {i["name"]: self._check_owner(i) for i in self.opt.get("checks") or []}
+        for name, r in result.items():
+            owner = owners.get(name)
+            if r["ok"] or not owner or not owner.get("host") or self.work.locked() \
+                    or not self._containers_deleted(owner):
+                since.pop(name, None)
+                continue
+            since.setdefault(name, now)
+            if now - since[name] >= CHECK_GONE_AFTER:
+                gone.append(name)
+        if not gone:
+            return
+        try:
+            stacks = {s.get("Name") for s in self.p.stacks() or []}
+        except ApiError:
+            return  # ohne Stack-Liste nichts löschen
+        gone = [n for n in gone if owners[n]["stack"] not in stacks]
+        if not gone:
+            return
+        cfg = self.data / "config.json"
+        try:
+            data = json.loads(cfg.read_text())
+        except (OSError, ValueError):
+            data = None
+        for name in gone:
+            self.opt["checks"] = [i for i in self.opt.get("checks") or [] if i["name"] != name]
+            if data is not None:
+                data["checks"] = [i for i in data.get("checks") or [] if i["name"] != name]
+            with self.lock:
+                self.state["checks"].pop(name, None)
+                self.state.get("check_owner", {}).pop(name, None)
+                since.pop(name, None)
+            self.log(f"Prüfung {name} entfernt: {owners[name]['stack']} ({owners[name]['host']}) wurde gelöscht")
+        if data is not None:
+            tmp = cfg.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False))
+            tmp.replace(cfg)
+        self.save()
+
+    def _containers_deleted(self, owner):
+        with self.lock:
+            h = self.state["hosts"].get(owner["host"]) or {}
+            if not h.get("online") or "containers" not in h:
+                return False
+            return not any(owner["stack"] in (c.get("stack"), c["name"]) for c in h["containers"])
+
+    def _check_owner(self, item):
+        """Zu welchem Stack (oder Container) gehört der geprüfte Dienst? Fest eingetragen oder gelernt."""
+        with self.lock:
+            hosts = self.state["hosts"]
+            learned = self.state.setdefault("check_owner", {})
+            if item.get("stack"):
+                return {"host": item.get("host"), "stack": item["stack"]}
+            ip, port = target_address(item)
+            host = next((n for n, a in self.ssh_hosts().items() if a.rpartition("@")[2] == ip), None)
+            if host and port:
+                for c in (hosts.get(host) or {}).get("containers", []):
+                    if port in (c.get("ports") or []):
+                        learned[item["name"]] = {"host": host, "stack": c.get("stack") or c["name"]}
+            return learned.get(item["name"])
+
+    def _stack_stopped(self, owner):
+        """Absichtlich gestoppt: kein Container des Stacks läuft, und keiner ist abgestürzt
+        (Stack in Portainer gestoppt, Container entfernt oder per docker stop beendet)."""
+        with self.lock:
+            hosts = [h for n, h in self.state["hosts"].items() if owner.get("host") in (None, n)]
+            if not hosts or not all(h.get("online") for h in hosts):
+                return False
+            mine = [c for h in hosts for c in h.get("containers", []) if owner["stack"] in (c.get("stack"), c["name"])]
+        return not any(c.get("running") for c in mine) and \
+            all(c.get("state") in ("exited", "created") and c.get("exit_code") in (0, 137, 143, None) for c in mine)
 
     # --- Zeitplan ------------------------------------------------------
     def due(self, key, every):
@@ -732,6 +816,6 @@ class Core:
         starting = (snap.get("job") or {}).get("type") == "restart" or self.clock() < self.quiet_until
         for name, c in snap.get("checks", {}).items():
             # Erst nach mehreren Fehlversuchen in Folge melden, damit kurze Aussetzer keine Störung auslösen.
-            if not c["ok"] and c.get("fails", CHECK_FAILS) >= CHECK_FAILS and not starting:
+            if not c["ok"] and not c.get("paused") and c.get("fails", CHECK_FAILS) >= CHECK_FAILS and not starting:
                 add(f"check:{name}", "error", f"{name} antwortet nicht ({c['detail']})")
         return out

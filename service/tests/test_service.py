@@ -312,6 +312,21 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("until", filters, "nachts: nur älter als 24 h")
         self.assertEqual(self.core.state["hosts"]["pi"]["images_unused"]["count"], 0, "nach dem Aufräumen neu gezählt")
 
+    def test_prune_slow_host(self):
+        """Löschen dauert auf großen Hosts länger als normale Anfragen: nicht abbrechen."""
+        from systempflege import portainer
+        old = portainer.TIMEOUT
+        portainer.TIMEOUT = 0.3
+        try:
+            self.f.hosts[5]["prune_delay"] = 1
+            self.core.scan_containers()
+            self.core.prune(everything=True)
+        finally:
+            portainer.TIMEOUT = old
+        texts = [x["text"] for x in self.core.state["log"]]
+        self.assertIn("vm: ungenutzte Images entfernt, 5 MB frei", texts)
+        self.assertFalse([t for t in texts if "fehlgeschlagen" in t])
+
     def test_prune_every_night(self):
         count = lambda: len([p for m, p in self.f.calls if "/images/prune" in p])
         self.core._nightly()
@@ -380,6 +395,72 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual([i["key"] for i in check_issues()], ["check:tot"])
         self.assertEqual(self.core.state["checks"]["tot"]["fails"], 3)
         self.assertEqual(self.core.state["checks"]["dienst"]["fails"], 0)
+
+    def _eos(self, **kw):
+        self.f.add(5, "eos", "eos:latest", labels={"com.docker.compose.project": "eos"}, ports=(8503,), **kw)
+        self.core.opt["checks"] = [{"name": "EOS", "type": "tcp", "target": "vm.lan:8503"}]
+        self.core.quiet_until = 0
+
+    def check_issues(self):
+        return [i["key"] for i in self.core.issues(self.core.snapshot()) if i["key"].startswith("check:")]
+
+    def test_check_paused_when_stack_stopped(self):
+        self._eos()
+        self.core.scan_containers()
+        self.core.run_checks()
+        self.assertEqual(self.core.state["check_owner"]["EOS"], {"host": "vm", "stack": "eos"})
+        # Container absichtlich gestoppt (docker stop): Prüfung pausiert, keine Störung
+        self.f.hosts[5]["containers"]["eos"]["State"] = {"Running": False, "Status": "exited", "ExitCode": 143}
+        self.core.scan_containers()
+        for _ in range(4):
+            self.core.run_checks()
+        self.assertTrue(self.core.state["checks"]["EOS"]["paused"])
+        self.assertEqual(self.check_issues(), [])
+        # Abgestürzt: das ist eine Störung
+        self.f.hosts[5]["containers"]["eos"]["State"] = {"Running": False, "Status": "exited", "ExitCode": 1}
+        self.core.scan_containers()
+        self.core.run_checks()
+        self.assertFalse(self.core.state["checks"]["EOS"]["paused"])
+        self.assertEqual(self.check_issues(), ["check:EOS"])
+
+    def test_check_removed_when_container_deleted(self):
+        cfg = Path(self.tmp.name) / "config.json"
+        cfg.write_text(json.dumps({"checks": [{"name": "EOS", "type": "tcp", "target": "vm.lan:8503"},
+                                              {"name": "andere", "type": "tcp", "target": "127.0.0.1:1"}]}))
+        self._eos()
+        self.core.opt["checks"].append({"name": "andere", "type": "tcp", "target": "127.0.0.1:1"})
+        self.core.scan_containers()
+        self.core.run_checks()
+        del self.f.hosts[5]["containers"]["eos"]
+        self.f.stacks = ["eos"]  # Stack in Portainer nur gestoppt: Container weg, Stack noch da
+        self.core.scan_containers()
+        self.core.run_checks()
+        self.ft.t += 3700
+        self.core.run_checks()
+        self.assertIn("EOS", self.core.state["checks"], "gestoppter Stack: Prüfung bleibt")
+        self.assertTrue(self.core.state["checks"]["EOS"]["paused"])
+        self.assertNotIn("check:EOS", self.check_issues())
+        self.f.stacks = []  # Stack gelöscht
+        self.core.run_checks()
+        self.assertNotIn("EOS", self.core.state["checks"])
+        self.assertEqual([i["name"] for i in self.core.opt["checks"]], ["andere"])
+        self.assertEqual([i["name"] for i in json.loads(cfg.read_text())["checks"]], ["andere"])
+        self.assertIn("Prüfung EOS entfernt", self.logs())
+
+    def test_check_kept_while_rebuilt(self):
+        """Kurz fehlender Container (Neuaufbau) löscht die Prüfung nicht."""
+        self._eos()
+        self.core.scan_containers()
+        self.core.run_checks()
+        saved = self.f.hosts[5]["containers"].pop("eos")
+        self.core.scan_containers()
+        self.core.run_checks()
+        self.ft.t += 600
+        self.f.hosts[5]["containers"]["eos"] = saved
+        self.core.scan_containers()
+        self.ft.t += 3600
+        self.core.run_checks()
+        self.assertIn("EOS", self.core.state["checks"])
 
     def test_checks_quiet_after_restart(self):
         self.ready()

@@ -5,6 +5,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 
 
 def check(item, timeout=5):
@@ -34,3 +35,15 @@ def check(item, timeout=5):
     except (OSError, ValueError, subprocess.TimeoutExpired) as err:
         return {"ok": False, "detail": str(err)[:200], "ms": None}
     return {"ok": ok, "detail": detail, "ms": round((time.monotonic() - start) * 1000)}
+
+
+def target_address(item):
+    """(Adresse, Port) des Ziels; Port None bei Ping."""
+    kind, target = item.get("type", "http"), item["target"]
+    if kind == "http":
+        u = urlparse(target)
+        return u.hostname, u.port or (443 if u.scheme == "https" else 80)
+    if kind == "tcp":
+        host, _, port = target.rpartition(":")
+        return host, int(port) if port.isdigit() else None
+    return target, None
