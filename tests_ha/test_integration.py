@@ -64,7 +64,10 @@ async def setup(hass, aioclient_mock, state=STATE):
 
 def device(hass, ident):
     """Gerät der Integration zu einer Kennung (ohne das in neueren HA-Versionen gesperrte async_get_device)."""
-    return next((d for d in dr.async_get(hass).devices.values() if (DOMAIN, ident) in d.identifiers), None)
+    reg = dr.async_get(hass)
+    found = [d for entry in hass.config_entries.async_entries(DOMAIN)
+             for d in dr.async_entries_for_config_entry(reg, entry.entry_id) if (DOMAIN, ident) in d.identifiers]
+    return found[0] if found else None
 
 
 def eid(hass, platform, unique_suffix):
