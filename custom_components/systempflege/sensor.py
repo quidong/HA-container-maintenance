@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfInformation, UnitOfTemperature
 from homeassistant.util import dt as dt_util
 
 from .const import pending_update
@@ -13,7 +13,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
 
     def host(name, h):
-        out = [HostValue(c, name, k) for k in HostValue.KEYS]
+        out = [HostValue(c, name, k) for k in HostValue.KEYS] + [LogsCaches(c, name)]
         for d in ((h.get("system") or {}).get("metrics") or {}).get("disks", []):
             out.append(Disk(c, name, d["mount"]))
         return out
@@ -174,6 +174,47 @@ class Disk(HostEntity, SensorEntity):
     def extra_state_attributes(self):
         d = self._disk()
         return {"groesse_gb": d["size_gb"]} if d else None
+
+
+class LogsCaches(HostEntity, SensorEntity):
+    """Was Logs und Caches auf dem Host belegen; der Host räumt das täglich selbst auf."""
+    _attr_native_unit_of_measurement = UnitOfInformation.MEGABYTES
+    _attr_device_class = SensorDeviceClass.DATA_SIZE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+    _attr_icon = "mdi:broom"
+
+    def __init__(self, c, host):
+        super().__init__(c, host, "logs_caches")
+        self._attr_translation_key = "logs_caches"
+
+    @property
+    def _u(self):
+        return self.system.get("usage") or {}
+
+    @property
+    def native_value(self):
+        u = self._u
+        parts = [u.get(k) for k in ("journal", "varlog", "apt", "dockerlogs")]
+        if not any(p is not None for p in parts):
+            return None
+        return round(sum(p or 0 for p in parts) / 1048576, 1)
+
+    @property
+    def extra_state_attributes(self):
+        u = self._u
+        if not u:
+            return None
+        mb = lambda v: None if v is None else round(v / 1048576, 1)  # noqa: E731
+        when = u.get("cleaned_time")
+        return {
+            "journal_mb": mb(u.get("journal")), "logs_mb": mb(u.get("varlog")), "apt_cache_mb": mb(u.get("apt")),
+            "docker_logs_mb": mb(u.get("dockerlogs")),
+            "groesste_verzeichnisse": [f"{t['path']}: {t['bytes'] / 1073741824:.1f} GB".replace(".", ",")
+                                       for t in u.get("top", [])],
+            "letzte_bereinigung": datetime.fromtimestamp(when, timezone.utc).isoformat() if when else None,
+            "zuletzt_frei_mb": mb(u.get("cleaned_freed")),
+        }
 
 
 class VmValue(VmEntity, SensorEntity):

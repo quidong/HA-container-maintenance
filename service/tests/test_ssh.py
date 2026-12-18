@@ -12,7 +12,7 @@ from unittest import mock
 
 from systempflege import remote
 from systempflege.core import Core
-from systempflege.hostinfo import HostError, parse
+from systempflege.hostinfo import HostError, parse, summarize
 from systempflege.server import make_server
 
 from .fake import FakePortainer
@@ -295,3 +295,67 @@ class HostScriptTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CleanupScriptTest(unittest.TestCase):
+    """Bereinigung: der Host richtet Journal-Grenze und täglichen Timer selbst ein und meldet die Belegung."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "root"
+        self.bin = Path(self.tmp.name) / "bin"
+        self.bin.mkdir()
+        self.calls = Path(self.tmp.name) / "calls.txt"
+        fakes = {
+            "systemctl": f'echo "systemctl $*" >> {self.calls}',
+            "journalctl": "exit 0",
+            "docker": f'echo "{self.root}/docker"',
+            "du": 'case "$*" in *-d*) printf "9000 /\\n5000 /var\\n3000 /var/lib\\n";; '
+                  '*exclude*) printf "4567\\t/var/log\\n";; *) printf "123456 /var/log/journal\\n";; esac',
+            "nice": 'shift 2; "$@"',
+        }
+        for name, body in fakes.items():
+            f = self.bin / name
+            f.write_text("#!/bin/sh\n" + body + "\n")
+            f.chmod(0o755)
+        (self.root / "docker/containers/abc").mkdir(parents=True)
+        (self.root / "docker/containers/abc/abc-json.log").write_bytes(b"x" * 2048)
+
+    def run_collect(self):
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "SYSTEMPFLEGE_ROOT": str(self.root)}
+        res = subprocess.run(["sh", str(HOST_DIR / "host-inner.sh"), "collect"], env=env,
+                             capture_output=True, text=True, timeout=30)
+        return parse(res.stdout)
+
+    def test_setup_and_usage(self):
+        info = self.run_collect()
+        jconf = (self.root / "etc/systemd/journald.conf.d/50-systempflege.conf").read_text()
+        self.assertIn("SystemMaxUse=200M", jconf)
+        self.assertIn("MaxRetentionSec=1month", jconf)
+        timer = (self.root / "etc/systemd/system/systempflege-aufraeumen.timer").read_text()
+        self.assertIn("OnCalendar=*-*-* 04:30", timer)
+        service = (self.root / "etc/systemd/system/systempflege-aufraeumen.service").read_text()
+        self.assertIn("ExecStart=/usr/local/lib/systempflege/aufraeumen.sh", service, "Pfad ohne Testwurzel")
+        script = self.root / "usr/local/lib/systempflege/aufraeumen.sh"
+        text = script.read_text()
+        for part in ("journalctl --vacuum-size=200M", "apt-get clean", "-mtime +30 -delete", "-size +100M", "truncate -s 0"):
+            self.assertIn(part, text)
+        self.assertEqual(subprocess.run(["sh", "-n", str(script)]).returncode, 0, "erzeugtes Skript ist gültig")
+        calls = self.calls.read_text()
+        self.assertIn("systemctl restart systemd-journald", calls)
+        self.assertIn("systemctl enable --now systempflege-aufraeumen.timer", calls)
+        # Belegung
+        self.assertEqual(info["use_dockerlogs"], "2048")
+        self.assertEqual(info["use_varlog"], "4567")
+        self.assertEqual(info["use_top"], ["5000 /var", "3000 /var/lib"])
+        s = summarize(info)
+        self.assertEqual(s["usage"]["dockerlogs"], 2048)
+        self.assertEqual(s["usage"]["top"][0], {"path": "/var", "bytes": 5000})
+
+    def test_setup_only_once(self):
+        self.run_collect()
+        self.calls.write_text("")
+        self.run_collect()
+        changes = [c for c in self.calls.read_text().splitlines() if "is-active" not in c]
+        self.assertEqual(changes, [], "unverändert: kein Neustart von journald, kein daemon-reload")

@@ -2,7 +2,8 @@
 set -u
 MODE=${1:-collect}
 ARG=${2:-}
-D=/var/lib/systempflege
+R=${SYSTEMPFLEGE_ROOT:-}   # nur für Tests: anderes Wurzelverzeichnis
+D=$R/var/lib/systempflege
 UNIT=systempflege-apt
 kv() { printf '%s=%s\n' "$1" "$2"; }
 
@@ -38,6 +39,76 @@ pakete() {
   kv modules "$(ls /lib/modules 2>/dev/null | tr '\n' ' ')"
   [ -e /var/run/reboot-required ] && kv reboot_flag 1
   laufstatus
+}
+
+# --- Bereinigung --------------------------------------------------------------------------------
+# Jeder Host räumt täglich selbst auf (eigener systemd-Timer), auch wenn der Dienst nicht läuft:
+# Journal auf 200 MB / 30 Tage begrenzen, apt-Cache leeren, alte rotierte Logs löschen,
+# Docker-Logs über 100 MB leeren. Eingerichtet wird das beim nächsten "collect".
+AUFR=$R/usr/local/lib/systempflege/aufraeumen.sh
+JCONF=$R/etc/systemd/journald.conf.d/50-systempflege.conf
+
+aufraeumen_skript() {
+  cat <<'EOS'
+#!/bin/sh
+# Tägliche Bereinigung der Systempflege. Ergebnis in /var/lib/systempflege/aufraeumen.txt
+set -u
+belegt() { df -P -k / | awk 'NR==2{print $3}'; }
+vorher=$(belegt)
+journalctl --vacuum-size=200M --vacuum-time=30d >/dev/null 2>&1
+command -v apt-get >/dev/null 2>&1 && apt-get clean >/dev/null 2>&1
+find /var/log -type f \( -name '*.gz' -o -name '*.[0-9]' -o -name '*.old' -o -name '*.xz' \) -mtime +30 -delete 2>/dev/null
+if command -v docker >/dev/null 2>&1; then
+  root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null)
+  [ -n "$root" ] && find "$root/containers" -name '*-json.log' -size +100M -exec truncate -s 0 {} + 2>/dev/null
+fi
+nachher=$(belegt)
+mkdir -p /var/lib/systempflege
+printf 'time=%s\nfreed=%s\n' "$(date +%s)" "$(( (vorher - nachher) * 1024 ))" > /var/lib/systempflege/aufraeumen.txt
+EOS
+}
+
+einrichten() {
+  # Nur schreiben, was sich geändert hat; Fehler stören die Datenerfassung nicht.
+  mkdir -p "$(dirname "$AUFR")"
+  neu=$(aufraeumen_skript)
+  if [ "$(cat "$AUFR" 2>/dev/null)" != "$neu" ]; then
+    printf '%s\n' "$neu" > "$AUFR" && chmod 0755 "$AUFR"
+  fi
+  jneu=$(printf '[Journal]\nSystemMaxUse=200M\nMaxRetentionSec=1month\n')
+  if [ "$(cat "$JCONF" 2>/dev/null)" != "$jneu" ]; then
+    mkdir -p "$(dirname "$JCONF")" && printf '%s\n' "$jneu" > "$JCONF" && systemctl restart systemd-journald >/dev/null 2>&1
+  fi
+  u=$R/etc/systemd/system/systempflege-aufraeumen
+  mkdir -p "$(dirname "$u")"
+  sneu=$(printf '[Unit]\nDescription=Systempflege: Logs und Caches bereinigen\n\n[Service]\nType=oneshot\nExecStart=%s\nNice=10\nIOSchedulingClass=idle\n' "${AUFR#"$R"}")
+  tneu=$(printf '[Unit]\nDescription=Systempflege: tägliche Bereinigung\n\n[Timer]\nOnCalendar=*-*-* 04:30\nRandomizedDelaySec=20m\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n')
+  if [ "$(cat "$u.service" 2>/dev/null)" != "$sneu" ] || [ "$(cat "$u.timer" 2>/dev/null)" != "$tneu" ]; then
+    printf '%s\n' "$sneu" > "$u.service"; printf '%s\n' "$tneu" > "$u.timer"
+    systemctl daemon-reload >/dev/null 2>&1
+    systemctl enable --now systempflege-aufraeumen.timer >/dev/null 2>&1
+  fi
+  return 0
+}
+
+# Belegung durch Logs und Caches (Bytes), damit sichtbar wird, was wächst
+belegung() {
+  kv use_journal "$(du -sb /var/log/journal /run/log/journal 2>/dev/null | awk '{s+=$1}END{print s+0}')"
+  kv use_varlog "$(du -sb --exclude=journal /var/log 2>/dev/null | cut -f1)"
+  [ -d /var/cache/apt/archives ] && kv use_apt "$(du -sb /var/cache/apt/archives 2>/dev/null | cut -f1)"
+  if command -v docker >/dev/null 2>&1; then
+    root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null)
+    [ -n "$root" ] && kv use_dockerlogs "$(find "$root/containers" -name '*-json.log' -printf '%s\n' 2>/dev/null | awk '{s+=$1}END{print s+0}')"
+  fi
+  # Die größten Verzeichnisse auf / (zwei Ebenen, ohne andere Dateisysteme). du ist teuer: einmal am Tag.
+  mkdir -p "$D"
+  if [ -z "$(find "$D/top.txt" -mmin -1440 2>/dev/null)" ]; then
+    nice -n 19 du -x -b -d 2 / 2>/dev/null | sort -rn | awk 'NR>1 && NR<=9 {print $1" "$2}' > "$D/top.txt.neu" &&
+      mv -f "$D/top.txt.neu" "$D/top.txt"
+  fi
+  [ -f "$D/top.txt" ] && sed 's/^/use_top=/' "$D/top.txt"
+  [ -f "$D/aufraeumen.txt" ] && sed 's/^/clean_/' "$D/aufraeumen.txt"
+  return 0
 }
 
 laufstatus() {
@@ -82,7 +153,7 @@ EOS
 }
 
 case "$MODE" in
-  collect) basis; metrics; pakete ;;
+  collect) basis; metrics; pakete; einrichten; belegung ;;
   metrics) basis; metrics ;;
   status) basis; laufstatus ;;
   apply) apply ;;

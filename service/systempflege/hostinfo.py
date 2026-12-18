@@ -13,7 +13,7 @@ class HostError(Exception):
 
 def parse(text):
     """schlüssel=wert-Zeilen; mehrfache Schlüssel werden zu Listen."""
-    out, multi = {}, ("disk", "temp", "upd", "raid", "log")
+    out, multi = {}, ("disk", "temp", "upd", "raid", "log", "use_top")
     for line in text.splitlines():
         key, sep, value = line.partition("=")
         if not sep or not re.fullmatch(r"[a-z_]+", key):
@@ -85,6 +85,16 @@ def summarize(info):
         }
     elif info.get("pkg") == "none":
         host["packages"] = None
+    if any(k.startswith("use_") for k in info):
+        num = lambda k: int(info[k]) if str(info.get(k, "")).isdigit() else None  # noqa: E731
+        top = [t.split(" ", 1) for t in info.get("use_top", [])]
+        host["usage"] = {
+            "journal": num("use_journal"), "varlog": num("use_varlog"), "apt": num("use_apt"),
+            "dockerlogs": num("use_dockerlogs"),
+            "top": [{"path": p, "bytes": int(b)} for b, p in top if b.isdigit()],
+            "cleaned_time": num("clean_time"),
+            "cleaned_freed": int(info["clean_freed"]) if str(info.get("clean_freed", "")).lstrip("-").isdigit() else None,
+        }
     if "apt_running" in info or "apt_rc" in info:
         host["job"] = {"running": "apt_running" in info, "rc": info.get("apt_rc"),
                        "time": int(info.get("apt_time") or 0), "log": info.get("log", [])}

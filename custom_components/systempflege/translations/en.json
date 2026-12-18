@@ -91,6 +91,9 @@
       },
       "alte_images": {
         "name": "Unused images"
+      },
+      "logs_caches": {
+        "name": "Logs & caches"
       }
     },
     "binary_sensor": {

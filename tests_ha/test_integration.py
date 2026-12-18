@@ -275,3 +275,21 @@ async def test_check_paused_and_removed(hass: HomeAssistant, aioclient_mock):
     await hass.async_block_till_done()
     assert er.async_get(hass).async_get(eos) is None
     assert er.async_get(hass).async_get(web) is not None
+
+
+async def test_logs_caches_sensor(hass: HomeAssistant, aioclient_mock):
+    state = copy.deepcopy(STATE)
+    state["hosts"]["pi"]["system"]["usage"] = {
+        "journal": 200 * 1048576, "varlog": 50 * 1048576, "apt": None, "dockerlogs": 10 * 1048576,
+        "top": [{"path": "/var", "bytes": 3 * 1073741824}], "cleaned_time": 1797588316, "cleaned_freed": 5 * 1048576}
+    await setup(hass, aioclient_mock, state)
+    st = hass.states.get(eid(hass, "sensor", "_pi_logs_caches"))
+    assert float(st.state) == 260.0
+    assert st.attributes["journal_mb"] == 200.0 and st.attributes["apt_cache_mb"] is None
+    assert st.attributes["groesste_verzeichnisse"] == ["/var: 3,0 GB"]
+    assert st.attributes["zuletzt_frei_mb"] == 5.0 and st.attributes["letzte_bereinigung"].startswith("2026-12-")
+
+
+async def test_logs_caches_sensor_without_data(hass: HomeAssistant, aioclient_mock):
+    await setup(hass, aioclient_mock)
+    assert hass.states.get(eid(hass, "sensor", "_pi_logs_caches")).state == "unknown"
