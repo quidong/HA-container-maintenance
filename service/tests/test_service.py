@@ -187,6 +187,19 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("app", last["text"])
         self.assertIn("restartfail:vm", {i["key"] for i in self.core.snapshot()["issues"]})
 
+    def test_restart_starts_containers_without_policy(self):
+        self.ready()
+        self.f.hosts[3]["containers"]["einmal"]["State"] = {"Running": True, "Status": "running"}
+        self.core.scan_containers()
+        keys = {i["key"] for i in self.core.snapshot()["issues"]}
+        self.assertIn("nopolicy:pi:einmal", keys, "Hinweis auf fehlende Neustart-Regel")
+        self.assertNotIn("nopolicy:pi:web", keys)
+        self.assertTrue(self.core.restart_host("pi"))
+        last = self.core.state["hosts"]["pi"]["restarts"]["last"]
+        self.assertIn("von der Systempflege gestartet: einmal", last["text"])
+        self.assertIn("einmal", self.f.started)
+        self.assertTrue(self.f.hosts[3]["containers"]["einmal"]["State"]["Running"])
+
     def test_restart_never_back(self):
         self.ready()
         self.f.hosts[5]["sys"]["comes_back"] = False

@@ -309,9 +309,14 @@ class Core:
             return False
         expected = sorted({c["name"] for c in h.get("containers", [])
                            if c["running"] and c.get("restart_policy") in WATCH_POLICIES})
+        # Alles, was vor dem Neustart lief, auch Container ohne Neustart-Regel: die startet Docker nicht von selbst
+        try:
+            running = sorted(self._running(h["ep"]))
+        except ApiError:
+            running = sorted({c["name"] for c in h.get("containers", []) if c["running"]})
         with self.lock:
             self.state["job"] = {"type": "restart", "host": name, "started": self.clock(),
-                                 "boot_id": before["boot_id"], "expected": expected}
+                                 "boot_id": before["boot_id"], "expected": expected, "running": running}
         self.save()
         try:
             res = self.helper.run(h["ep"], "restart", timeout=120)
@@ -358,9 +363,36 @@ class Core:
                 pass
             if missing:
                 self.sleep(15)
+        took = int(self.clock() - job["started"])
+        # Container ohne Neustart-Regel, die vorher liefen, wieder starten
+        started, failed = [], []
+        try:
+            now = self._running(h["ep"])
+            for cname in [c for c in job.get("running", []) if c not in now and c not in job["expected"]]:
+                try:
+                    self.p.docker(h["ep"], "POST", f"/containers/{urllib.parse.quote(cname)}/start")
+                    started.append(cname)
+                except ApiError as err:
+                    failed.append(cname)
+                    self.log(f"{name}: {cname} startet nicht: {err}")
+            if started:
+                self.sleep(10)
+                now = self._running(h["ep"])
+                failed += [c for c in started if c not in now]
+                started = [c for c in started if c in now]
+        except ApiError as err:
+            self.log(f"{name}: Container ohne Neustart-Regel nicht geprüft: {err}")
+        missing = missing + failed
         if missing:
             return self._restart_result(name, False, "nicht wieder gestartet: " + ", ".join(missing))
-        return self._restart_result(name, True, f"sauber zurück nach {int(self.clock() - job['started'])} s")
+        text = f"sauber zurück nach {took} s"
+        if started:
+            text += "; ohne Neustart-Regel, von der Systempflege gestartet: " + ", ".join(started)
+        return self._restart_result(name, True, text)
+
+    def _running(self, ep):
+        return {c["Names"][0].lstrip("/") for c in self.p.containers(ep)
+                if c.get("State") == "running" and not c["Names"][0].lstrip("/").startswith((HELPER, HOST_HELPER))}
 
     def _restart_result(self, name, ok, text):
         h = self.host(name)
@@ -547,6 +579,11 @@ class Core:
             if sup.get("days_left") is not None and sup["days_left"] < 180:
                 add(f"eol:{name}", "error" if sup["days_left"] < 0 else "warning",
                     f"{label}: {sysinfo.get('os')} bekommt ab {sup['eol']} keine Sicherheitsupdates mehr", name)
+            for c in h.get("containers", []):
+                if c.get("running") and c.get("restart_policy") in ("no", "", None) \
+                        and c["name"] not in (self.opt.get("exclude") or []):
+                    add(f"nopolicy:{name}:{c['name']}", "warning",
+                        f"{c['name']} ({label}) hat keine Neustart-Regel und startet nach einem Neustart nicht von selbst", name)
             last = (h.get("restarts") or {}).get("last") or {}
             if last and not last.get("ok"):
                 add(f"restartfail:{name}", "error", f"{label}: letzter Neustart – {last['text']}", name)

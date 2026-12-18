@@ -114,6 +114,9 @@ class FakePortainer:
                 for c in host["containers"].values():
                     if c.get("policy") in ("always", "unless-stopped") and not c.get("stays_down"):
                         c["State"] = {"Running": True, "Status": "running"}
+                    elif not c.get("helper"):
+                        # Ohne Neustart-Regel bleibt ein Container nach dem Hochfahren aus
+                        c["State"] = {"Running": False, "Status": "exited", "ExitCode": 0}
             elif host["sys"]["down"] == 0:
                 host["sys"]["down"] = 10**6
             return 502, {"message": "Unable to connect to the agent"}
