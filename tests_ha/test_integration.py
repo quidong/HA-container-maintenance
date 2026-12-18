@@ -62,6 +62,11 @@ async def setup(hass, aioclient_mock, state=STATE):
     return entry
 
 
+def device(hass, ident):
+    """Gerät der Integration zu einer Kennung (ohne das in neueren HA-Versionen gesperrte async_get_device)."""
+    return next((d for d in dr.async_get(hass).devices.values() if (DOMAIN, ident) in d.identifiers), None)
+
+
 def eid(hass, platform, unique_suffix):
     reg = er.async_get(hass)
     found = [e.entity_id for e in reg.entities.values() if e.platform == DOMAIN and e.domain == platform
@@ -167,9 +172,8 @@ async def test_excluded_container_is_no_update(hass: HomeAssistant, aioclient_mo
 async def test_removed_container_is_cleaned_up(hass: HomeAssistant, aioclient_mock):
     """Gelöschte Container verschwinden samt Gerät, solange der Host erreichbar ist; kommen sie zurück, wieder da."""
     await setup(hass, aioclient_mock)
-    devices = dr.async_get(hass)
     web = eid(hass, "update", "_pi_web_image")
-    assert devices.async_get_device(identifiers={(DOMAIN, "c_pi_web")})
+    assert device(hass, "c_pi_web")
 
     # Host offline: nichts löschen, auch wenn die Liste leer ist
     offline = copy.deepcopy(STATE)
@@ -177,7 +181,7 @@ async def test_removed_container_is_cleaned_up(hass: HomeAssistant, aioclient_mo
     mock_api(aioclient_mock, offline)
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
     await hass.async_block_till_done()
-    assert devices.async_get_device(identifiers={(DOMAIN, "c_pi_web")})
+    assert device(hass, "c_pi_web")
 
     # Host erreichbar, web fehlt: Gerät und Entitäten weg, db bleibt
     gone = copy.deepcopy(STATE)
@@ -185,9 +189,9 @@ async def test_removed_container_is_cleaned_up(hass: HomeAssistant, aioclient_mo
     mock_api(aioclient_mock, gone)
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=120))
     await hass.async_block_till_done()
-    assert devices.async_get_device(identifiers={(DOMAIN, "c_pi_web")}) is None
+    assert device(hass, "c_pi_web") is None
     assert er.async_get(hass).async_get(web) is None
-    assert devices.async_get_device(identifiers={(DOMAIN, "c_pi_db")})
+    assert device(hass, "c_pi_db")
 
     # Container kommt zurück: wieder angelegt
     mock_api(aioclient_mock)
@@ -215,9 +219,8 @@ def proxmox_state():
 async def test_proxmox_vms(hass: HomeAssistant, aioclient_mock):
     """VMs werden eigene Geräte unter dem Proxmox-Host, Speicher ein Sensor am Host; gelöschte VMs verschwinden."""
     await setup(hass, aioclient_mock, proxmox_state())
-    devices = dr.async_get(hass)
-    vm = devices.async_get_device(identifiers={(DOMAIN, "vm_pve_100")})
-    host = devices.async_get_device(identifiers={(DOMAIN, "host_pve")})
+    vm = device(hass, "vm_pve_100")
+    host = device(hass, "host_pve")
     assert vm.name == "homeassistant" and vm.model == "VM" and vm.via_device_id == host.id
     running = hass.states.get(eid(hass, "binary_sensor", "_pve_vm100_vm_laeuft"))
     assert running.state == "on" and running.attributes["autostart"] is True
@@ -233,7 +236,7 @@ async def test_proxmox_vms(hass: HomeAssistant, aioclient_mock):
     mock_api(aioclient_mock, broken)
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
     await hass.async_block_till_done()
-    assert devices.async_get_device(identifiers={(DOMAIN, "vm_pve_101")})
+    assert device(hass, "vm_pve_101")
 
     # VM gelöscht: Gerät weg
     gone = proxmox_state()
@@ -241,5 +244,5 @@ async def test_proxmox_vms(hass: HomeAssistant, aioclient_mock):
     mock_api(aioclient_mock, gone)
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=120))
     await hass.async_block_till_done()
-    assert devices.async_get_device(identifiers={(DOMAIN, "vm_pve_101")}) is None
-    assert devices.async_get_device(identifiers={(DOMAIN, "vm_pve_100")})
+    assert device(hass, "vm_pve_101") is None
+    assert device(hass, "vm_pve_100")
