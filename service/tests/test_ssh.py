@@ -424,6 +424,15 @@ class PackagesAndDiskTest(CleanupScriptTest):
         self.run_collect_env()
         self.assertFalse(log.exists())
 
+    def test_thin_pool_vg_untouched(self):
+        log = Path(self.tmp.name) / "lvm.txt"
+        self.fake("findmnt", 'echo /dev/mapper/pve-root')
+        self.fake("lvs", 'case "$*" in *lv_attr*) echo "  twi-aotz--"; echo "  -wi-ao----";; *) echo pve;; esac')
+        self.fake("vgs", 'echo 18253611008')
+        self.fake("lvextend", f'echo "lvextend $*" >> {log}')
+        self.run_collect_env()
+        self.assertFalse(log.exists(), "Proxmox-Reserve bleibt frei")
+
     def run_collect_env(self):
         res = subprocess.run(["sh", str(HOST_DIR / "host-inner.sh"), "collect"], env=self.env(),
                              capture_output=True, text=True, timeout=30)

@@ -101,6 +101,8 @@ platz_nutzen() {
   case "$src" in /dev/mapper/*|/dev/dm-*) ;; *) return 0 ;; esac
   vg=$(lvs --noheadings -o vg_name "$src" 2>/dev/null | tr -d ' ')
   [ -n "$vg" ] || return 0
+  # Volume-Gruppen mit Thin-Pool (Proxmox: local-lvm) nicht anfassen: dort ist der freie Platz Reserve.
+  lvs --noheadings -o lv_attr "$vg" 2>/dev/null | grep -q '^ *t' && return 0
   free=$(vgs --noheadings --units b --nosuffix -o vg_free "$vg" 2>/dev/null | tr -d ' ')
   [ "${free:-0}" -gt 1073741824 ] 2>/dev/null || return 0
   if lvextend -r -l +100%FREE "$src" >/dev/null 2>&1; then
