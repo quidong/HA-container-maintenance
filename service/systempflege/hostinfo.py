@@ -82,6 +82,8 @@ def summarize(info):
             "count": len(updates), "security": sum(1 for u in updates if u[1:] == ["1"]),
             "names": [u[0] for u in updates][:200], "lists_time": int(info.get("lists_time") or 0),
             "restart_needed": restart_needed(info),
+            "installed": int(info["pkg_count"]) if str(info.get("pkg_count", "")).isdigit() else None,
+            "removable": int(info["pkg_removable"]) if str(info.get("pkg_removable", "")).isdigit() else None,
         }
     elif info.get("pkg") == "none":
         host["packages"] = None
@@ -95,6 +97,10 @@ def summarize(info):
             "cleaned_time": num("clean_time"),
             "cleaned_freed": int(info["clean_freed"]) if str(info.get("clean_freed", "")).lstrip("-").isdigit() else None,
         }
+    if str(info.get("grown", "")).isdigit():
+        host["grown_bytes"] = int(info["grown"])
+    if info.get("grow_error"):
+        host["grow_error"] = info["grow_error"]
     if "apt_running" in info or "apt_rc" in info:
         host["job"] = {"running": "apt_running" in info, "rc": info.get("apt_rc"),
                        "time": int(info.get("apt_time") or 0), "log": info.get("log", [])}

@@ -316,6 +316,10 @@ class Core:
                 if "ep" not in h:
                     h["online"] = False
             return None
+        if info.get("grown_bytes"):
+            self.log(f"{name}: / um {info['grown_bytes'] / 1073741824:.1f} GB vergrößert (freier Platz der Volume-Gruppe)")
+        if info.get("grow_error"):
+            self.log(f"{name}: / vergrößern fehlgeschlagen: {info['grow_error']}")
         with self.lock:
             h.pop("system_error", None)
             h["access"] = "ssh"

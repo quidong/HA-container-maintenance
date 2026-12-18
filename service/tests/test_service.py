@@ -581,3 +581,10 @@ class StopTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SummarizeExtrasTest(unittest.TestCase):
+    def test_packages_and_growth(self):
+        s = summarize(parse("pkg=apt\npkg_count=902\npkg_removable=3\ngrown=18253611008\n"))
+        self.assertEqual((s["packages"]["installed"], s["packages"]["removable"]), (902, 3))
+        self.assertEqual(s["grown_bytes"], 18253611008)

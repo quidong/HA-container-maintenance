@@ -37,6 +37,8 @@ pakete() {
   apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null |
     awk '/^Inst /{print "upd="$2" "(($0 ~ /[Ss]ecurity/) ? 1 : 0)}'
   kv modules "$(ls /lib/modules 2>/dev/null | tr '\n' ' ')"
+  kv pkg_count "$(dpkg-query -W -f='${Status}\n' 2>/dev/null | grep -c ' installed$')"
+  kv pkg_removable "$(apt-get -s -o Debug::NoLocking=1 autoremove 2>/dev/null | grep -c '^Remv ')"
   [ -e /var/run/reboot-required ] && kv reboot_flag 1
   laufstatus
 }
@@ -91,6 +93,24 @@ einrichten() {
   return 0
 }
 
+# Ungenutzten Platz nutzen: liegt / auf LVM und hat die Volume-Gruppe mehr als 1 GiB frei (typisch bei
+# Ubuntu, das bei der Installation nur die Hälfte der Platte einrichtet), wird / online vergrößert.
+platz_nutzen() {
+  command -v lvextend >/dev/null 2>&1 || return 0
+  src=$(findmnt -n -o SOURCE / 2>/dev/null)
+  case "$src" in /dev/mapper/*|/dev/dm-*) ;; *) return 0 ;; esac
+  vg=$(lvs --noheadings -o vg_name "$src" 2>/dev/null | tr -d ' ')
+  [ -n "$vg" ] || return 0
+  free=$(vgs --noheadings --units b --nosuffix -o vg_free "$vg" 2>/dev/null | tr -d ' ')
+  [ "${free:-0}" -gt 1073741824 ] 2>/dev/null || return 0
+  if lvextend -r -l +100%FREE "$src" >/dev/null 2>&1; then
+    kv grown "$free"
+  else
+    kv grow_error "lvextend fehlgeschlagen"
+  fi
+  return 0
+}
+
 # Belegung durch Logs und Caches (Bytes), damit sichtbar wird, was wächst
 belegung() {
   kv use_journal "$(du -sb /var/log/journal /run/log/journal 2>/dev/null | awk '{s+=$1}END{print s+0}')"
@@ -135,6 +155,22 @@ apply() {
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 { apt-get update -q && $cmd -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold; } > $D/apt.log 2>&1
 rc=\$?
+# Überflüssige Pakete entfernen – aber nie, wenn dabei etwas Wichtiges mitginge (laufender Kernel,
+# Raspberry-Pi-Basis, Netzwerk, SSH, Docker, Proxmox, Oberfläche des Kalender-Pi).
+if [ \$rc -eq 0 ]; then
+  weg=\$(apt-get -s autoremove 2>/dev/null | awk '/^Remv /{print \$2}')
+  if [ -n "\$weg" ]; then
+    # laufender Kernel als fester Text (die Version enthält "+", das in einem Muster etwas anderes bedeutet)
+    schutz=\$(printf '%s\\n' \$weg | grep -xF "linux-image-\$(uname -r)"; printf '%s\\n' \$weg | grep -E "^(linux-image-rpi-|raspi-|rpi-eeprom|raspberrypi-|openssh|ssh\$|sudo\$|docker|containerd|network-manager|netplan|systemd|ifupdown|proxmox-|pve-|qemu-server|lightdm|chromium|labwc|wayfire|mdadm|lvm2|cloud-init)")
+    if [ -n "\$schutz" ]; then
+      echo "Systempflege: autoremove übersprungen, geschützt: \$(echo \$schutz)" >> $D/apt.log
+    else
+      echo "Systempflege: entferne überflüssige Pakete: \$(echo \$weg)" >> $D/apt.log
+      apt-get -y autoremove --purge >> $D/apt.log 2>&1
+    fi
+  fi
+  apt-get clean >> $D/apt.log 2>&1
+fi
 # Neues containerd oder Docker: Dienste neu starten, sonst lassen sich keine Container mehr starten.
 # Gilt auch, wenn apt danach abbricht: entpackt ist entpackt.
 if grep -q -E '^Unpacking (containerd\.io|containerd|docker-ce|docker\.io|runc) ' $D/apt.log; then
@@ -153,7 +189,7 @@ EOS
 }
 
 case "$MODE" in
-  collect) basis; metrics; pakete; einrichten; belegung ;;
+  collect) basis; platz_nutzen; metrics; pakete; einrichten; belegung ;;
   metrics) basis; metrics ;;
   status) basis; laufstatus ;;
   apply) apply ;;
