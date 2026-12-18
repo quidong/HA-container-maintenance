@@ -36,6 +36,8 @@ def make_server(core, token, port=8100):
                 return None
             if self.path == "/api/state":
                 return self._send(200, core.snapshot())
+            if self.path == "/api/ssh-key":
+                return self._send(200, {"public_key": core.opt.get("ssh_public_key")})
             return self._send(404, {"error": "unbekannt"})
 
         def do_POST(self):

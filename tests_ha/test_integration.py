@@ -131,3 +131,17 @@ async def test_service_down(hass: HomeAssistant, aioclient_mock):
     entry.add_to_hass(hass)
     await hass.config_entries.async_setup(entry.entry_id)
     assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
+
+
+async def test_host_without_portainer(hass: HomeAssistant, aioclient_mock):
+    """Hosts, die nur per SSH angebunden sind (kein Portainer), bekommen trotzdem ihre Entitäten."""
+    state = copy.deepcopy(STATE)
+    state["hosts"]["kalender"] = {
+        "name": "kalender", "online": True, "access": "ssh", "system_time": 1797588316,
+        "policy": {"os_updates": "all", "restart": "notify"},
+        "system": copy.deepcopy(STATE["hosts"]["pi"]["system"])}
+    await setup(hass, aioclient_mock, state)
+    assert hass.states.get(eid(hass, "sensor", "_kalender_cpu")) is not None
+    assert hass.states.get(eid(hass, "button", "_kalender_host_neustarten")) is not None
+    assert not [e for e in er.async_get(hass).entities.values()
+                if e.platform == DOMAIN and e.domain == "update" and "_kalender_" in e.unique_id]

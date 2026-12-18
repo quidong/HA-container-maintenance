@@ -1,10 +1,12 @@
 import json
 import os
 import signal
+import subprocess
 import threading
 from pathlib import Path
 
 from .core import Core
+from .remote import ensure_key
 from .server import make_server
 
 data = os.environ.get("DATA_DIR", "/data")
@@ -23,6 +25,11 @@ for key, env in (("portainer_url", "PORTAINER_URL"), ("portainer_token", "PORTAI
     if os.environ.get(env):
         options[key] = os.environ[env]
 options.setdefault("verify_ssl", os.environ.get("VERIFY_SSL", "true").lower() != "false")
+# Eigener SSH-Schlüssel für den Zugang zu den Hosts (öffentlicher Teil: GET /api/ssh-key)
+try:
+    options["ssh_public_key"] = ensure_key(options.get("ssh_key", str(Path(data) / "ssh" / "id_ed25519")))
+except (OSError, subprocess.CalledProcessError) as err:
+    print("SSH-Schlüssel nicht anlegbar:", err, flush=True)
 core = Core(options, data)
 server = make_server(core, os.environ.get("API_TOKEN", ""), int(os.environ.get("PORT", "8100")))
 if not core.configured:

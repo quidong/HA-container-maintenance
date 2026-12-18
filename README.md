@@ -15,9 +15,24 @@ Wartung für das Heimnetz, bestehend aus zwei Teilen:
 
 In HACS dieses Repository als benutzerdefiniertes Repository (Typ Integration) hinzufügen, „Systempflege“ herunterladen, Home Assistant neu starten und unter Einstellungen > Geräte & Dienste die Integration mit Adresse und API-Token des Dienstes einrichten.
 
-## Wie Betriebssystem-Updates ohne SSH funktionieren
+## Zugang zu den Hosts (Betriebssystem)
 
-Auf dem Host startet ein kurzlebiger, privilegierter Container aus demselben Image. Er führt [`host-inner.sh`](service/systempflege/host-inner.sh) über `nsenter` im Host aus. Das Paket-Update selbst läuft als eigene systemd-Einheit auf dem Host, damit ein Docker-Update den Lauf nicht abbricht. Voraussetzung: Debian oder Ubuntu mit systemd.
+Für Updates, Neustarts und Kennzahlen ruft der Dienst auf jedem Host das Skript [`host-inner.sh`](service/systempflege/host/host-inner.sh) auf. Das Paket-Update selbst läuft als eigene systemd-Einheit, damit ein Docker-Update den Lauf nicht abbricht. Erneuert ein Update containerd oder Docker, startet das Skript beide danach neu. Voraussetzung: Debian, Ubuntu, Raspberry Pi OS oder Proxmox VE mit systemd.
+
+**SSH (empfohlen).** Auf dem Host gibt es einen Benutzer `systempflege`. Sein Schlüssel darf nur [`entry.sh`](service/systempflege/host/entry.sh) ausführen (`restrict,command=…`, optional nur von der Adresse des Dienstes). Per sudo darf er nur `host-inner.sh` und `update-script.sh` starten. Docker ist dafür nicht nötig, so lassen sich auch Hosts ohne Portainer anbinden. Neue Versionen des Skripts spielt der Dienst selbst ein.
+
+1. Öffentlichen Schlüssel des Dienstes holen: `curl -H "Authorization: Bearer $API_TOKEN" http://<dienst>:8100/api/ssh-key`
+2. Auf dem Host einrichten:
+   ```
+   curl -fsSL https://raw.githubusercontent.com/quidong/HA-container-maintenance/main/service/systempflege/host/install.sh \
+     | sudo sh -s -- "<öffentlicher Schlüssel>" <IP des Dienstes>
+   ```
+3. In `/data/config.json` eintragen, Name wie der Portainer-Endpoint oder frei für Hosts ohne Portainer:
+   ```json
+   "hosts": {"server": {"ssh": "<adresse>"}, "kalender": {"ssh": "<adresse>"}}
+   ```
+
+**Helfer-Container (ohne Einrichtung).** Hosts ohne SSH-Eintrag erreicht der Dienst wie bisher über einen kurzlebigen, privilegierten Container, der `host-inner.sh` per `nsenter` im Host ausführt. Das setzt ein funktionierendes Docker und den Portainer-Agent voraus.
 
 ## Betrieb
 

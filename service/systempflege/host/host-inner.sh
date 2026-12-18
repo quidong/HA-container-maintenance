@@ -11,6 +11,9 @@ basis() {
   kv os "$PRETTY_NAME"; kv os_id "$ID"; kv os_version "${VERSION_ID:-}"
   kv kernel "$(uname -r)"; kv boot_id "$(cat /proc/sys/kernel/random/boot_id)"
   kv uptime "$(cut -d' ' -f1 /proc/uptime)"
+  # Nur beim Aufruf als Datei (SSH-Zugang): Stand des Skripts für den Abgleich mit dem Dienst
+  [ -f "$0" ] && kv script_sha "$(sha256sum "$0" | cut -d' ' -f1)"
+  return 0
 }
 
 metrics() {
@@ -60,7 +63,14 @@ apply() {
   cat > "$D/apt.sh" <<EOS
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 { apt-get update -q && $cmd -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold; } > $D/apt.log 2>&1
-echo \$? > $D/apt.rc
+rc=\$?
+# Neues containerd oder Docker: Dienste neu starten, sonst lassen sich keine Container mehr starten.
+# Gilt auch, wenn apt danach abbricht: entpackt ist entpackt.
+if grep -q -E '^Unpacking (containerd\.io|containerd|docker-ce|docker\.io|runc) ' $D/apt.log; then
+  echo "Systempflege: containerd/Docker erneuert, starte beide neu" >> $D/apt.log
+  systemctl restart containerd docker >> $D/apt.log 2>&1 || echo "Systempflege: Neustart von Docker fehlgeschlagen" >> $D/apt.log
+fi
+echo \$rc > $D/apt.rc
 EOS
   # Als eigene systemd-Einheit, damit ein Docker-Update den Lauf nicht abbricht
   systemctl reset-failed "$UNIT" >/dev/null 2>&1

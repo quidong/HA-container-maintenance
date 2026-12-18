@@ -1,5 +1,5 @@
 FROM python:3.13-alpine
-RUN apk add --no-cache iputils-ping
+RUN apk add --no-cache iputils-ping openssh-client-default openssh-keygen
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DATA_DIR=/data
 WORKDIR /opt
 COPY systempflege /opt/systempflege

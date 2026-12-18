@@ -18,7 +18,7 @@ def setup_dynamic(entry, add_entities, service: Callable[[], Iterable[Entity]] |
             known.add("dienst")
             new += list(service())
         for name, h in (coordinator.data or {}).get("hosts", {}).items():
-            if host and ("h", name) not in known and "ep" in h:
+            if host and ("h", name) not in known and ("ep" in h or "system" in h):
                 known.add(("h", name))
                 new += list(host(name, h))
             for c in h.get("containers", []) if container else []:

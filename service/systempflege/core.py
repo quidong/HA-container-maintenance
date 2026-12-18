@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .checks import check
 from .hostinfo import HostError, HostHelper, summarize
+from .remote import SshRunner, script_sha
 from .maintenance import Checker, os_support
 from .portainer import ApiError, Portainer
 from .scan import DOCKER_TYPES, HELPER, HOST_HELPER, Scanner
@@ -45,6 +46,12 @@ class Core:
                            options.get("verify_ssl", True))
         self.helper = HostHelper(self.p, options.get("helper_image", "ghcr.io/quidong/systempflege:latest"),
                                  sleep=sleep)
+        # SSH-Zugang je Host (config "hosts": {"Name": {"ssh": "adresse"}}), sonst Helfer-Container über Portainer
+        key = options.get("ssh_key", str(self.data / "ssh" / "id_ed25519"))
+        self.ssh = options.get("ssh_runner") or (SshRunner(key, self.data / "ssh" / "known_hosts")
+                                                 if Path(key).exists() else None)
+        for name in self.ssh_hosts():
+            self.state["hosts"].setdefault(name, {"name": name})
 
     # --- Grundlagen ----------------------------------------------------
     @property
@@ -114,6 +121,32 @@ class Core:
 
     def endpoints(self):
         return {e["Name"]: e["Id"] for e in self.p.endpoints() if e.get("Type") in DOCKER_TYPES}
+
+    # --- Zugang zum Host: SSH, sonst Helfer-Container ----------------------
+    def ssh_hosts(self):
+        return {n: c["ssh"] for n, c in (self.opt.get("hosts") or {}).items() if isinstance(c, dict) and c.get("ssh")}
+
+    def reachable(self, name):
+        """Kann der Dienst diesen Host gerade erreichen (für Betriebssystem-Aufgaben)?"""
+        h = self.host(name)
+        if self.ssh and name in self.ssh_hosts():
+            return h.get("online", True)
+        return h.get("online") and "ep" in h
+
+    def host_run(self, name, mode, arg="", timeout=300):
+        address = self.ssh_hosts().get(name) if self.ssh else None
+        if address:
+            h = self.host(name)
+            if h.get("script_sha") != script_sha():
+                self.ssh.install_script(address)
+                with self.lock:
+                    h["script_sha"] = script_sha()
+                self.log(f"{name}: Host-Skript aktualisiert")
+            return self.ssh.run(address, mode, arg, timeout=timeout)
+        h = self.host(name)
+        if "ep" not in h:
+            raise HostError("kein Zugang (weder SSH noch Portainer)")
+        return self.helper.run(h["ep"], mode, arg, timeout=timeout)
 
     # --- Container -----------------------------------------------------
     def scan_containers(self):
@@ -235,16 +268,22 @@ class Core:
     # --- Betriebssystem ------------------------------------------------
     def collect(self, name, mode="collect", refresh=False):
         h = self.host(name)
-        if "ep" not in h:
+        via_ssh = bool(self.ssh and name in self.ssh_hosts())
+        if not via_ssh and "ep" not in h:
             return None
         try:
-            info = summarize(self.helper.run(h["ep"], mode, "refresh" if refresh else "", timeout=600))
+            info = summarize(self.host_run(name, mode, "refresh" if refresh else "", timeout=600))
         except HostError as err:
             with self.lock:
                 h["system_error"] = str(err)
+                if via_ssh and "ep" not in h:
+                    h["online"] = False
             return None
         with self.lock:
             h.pop("system_error", None)
+            h["access"] = "ssh" if via_ssh else "helper"
+            if via_ssh and "ep" not in h:
+                h["online"] = True
             if mode == "metrics":
                 h.setdefault("system", {}).update({k: v for k, v in info.items() if k != "packages"})
             else:
@@ -256,7 +295,8 @@ class Core:
 
     def collect_all(self, mode="collect"):
         with self.lock:
-            names = [n for n, h in self.state["hosts"].items() if h.get("online") and "ep" in h]
+            names = [n for n, h in self.state["hosts"].items()
+                     if (h.get("online") and "ep" in h) or (self.ssh and n in self.ssh_hosts())]
         for name in names:
             h = self.host(name)
             refresh = mode == "collect" and self.clock() - h.get("refreshed", 0) > 20 * 3600
@@ -267,7 +307,7 @@ class Core:
         h = self.host(name)
         self.log(f"{name}: Betriebssystem-Update ({'Sicherheit' if kind == 'security' else 'alle Pakete'}) beginnt")
         try:
-            res = self.helper.run(h["ep"], "apply", kind, timeout=600)
+            res = self.host_run(name, "apply", kind, timeout=600)
         except HostError as err:
             return self._os_result(name, False, f"nicht gestartet – {err}")
         if res.get("nothing"):
@@ -285,7 +325,7 @@ class Core:
         while self.clock() < end:
             self.sleep(15)
             try:
-                info = self.helper.run(self.host(name)["ep"], "status", timeout=120)
+                info = self.host_run(name, "status", timeout=120)
             except HostError:
                 continue  # Docker oder Agent starten gerade neu
             # apply löscht apt.rc vor dem Start: liegt es wieder da, ist dieser Lauf fertig
@@ -317,7 +357,7 @@ class Core:
                            if c["running"] and c.get("restart_policy") in WATCH_POLICIES})
         # Alles, was vor dem Neustart lief, auch Container ohne Neustart-Regel: die startet Docker nicht von selbst
         try:
-            running = sorted(self._running(h["ep"]))
+            running = sorted(self._running(h["ep"])) if "ep" in h else []
         except ApiError:
             running = sorted({c["name"] for c in h.get("containers", []) if c["running"]})
         with self.lock:
@@ -325,7 +365,7 @@ class Core:
                                  "boot_id": before["boot_id"], "expected": expected, "running": running}
         self.save()
         try:
-            res = self.helper.run(h["ep"], "restart", timeout=120)
+            res = self.host_run(name, "restart", timeout=120)
         except HostError as err:
             # Der Host kann schon herunterfahren, bevor die Antwort gelesen ist: die Nachkontrolle entscheidet
             self.log(f"{name}: Antwort beim Auslösen verloren ({err}), prüfe trotzdem")
@@ -345,13 +385,13 @@ class Core:
         while self.clock() < end and back is None:
             self.sleep(20)
             try:
-                eps = self.endpoints()
-                ep = eps.get(name)
-                if ep is None:
-                    continue
-                with self.lock:
-                    h["ep"] = ep
-                info = summarize(self.helper.run(ep, "metrics", timeout=120))
+                if "ep" in h or not (self.ssh and name in self.ssh_hosts()):
+                    ep = self.endpoints().get(name)
+                    if ep is None:
+                        continue
+                    with self.lock:
+                        h["ep"] = ep
+                info = summarize(self.host_run(name, "metrics", timeout=120))
                 if info.get("boot_id") and info["boot_id"] != job["boot_id"]:
                     back = self.clock()
             except (ApiError, HostError):
@@ -359,7 +399,8 @@ class Core:
         if back is None:
             return self._restart_result(name, False, "nach 15 Minuten nicht neu gestartet zurück")
         self.log(f"{name}: wieder erreichbar nach {int(back - job['started'])} s, prüfe Container")
-        missing = job["expected"]
+        has_docker = "ep" in h
+        missing = job["expected"] if has_docker else []
         end = self.clock() + 300
         while self.clock() < end and missing:
             try:
@@ -376,7 +417,7 @@ class Core:
         # Container ohne Neustart-Regel, die vorher liefen, wieder starten
         started, failed = [], []
         try:
-            now = self._running(h["ep"])
+            now = self._running(h["ep"]) if has_docker else set(job.get("running", []))
             for cname in [c for c in job.get("running", []) if c not in now and c not in job["expected"]]:
                 try:
                     self.p.docker(h["ep"], "POST", f"/containers/{urllib.parse.quote(cname)}/start")
@@ -431,7 +472,8 @@ class Core:
     def night(self):
         """Automatische Updates und Neustarts laut Regeln je Host."""
         with self.lock:
-            names = sorted(n for n, h in self.state["hosts"].items() if h.get("online") and "ep" in h)
+            names = sorted(self.state["hosts"])
+        names = [n for n in names if self.reachable(n)]
         for name in names:
             pol, pkgs = self.policy(name), (self.host(name).get("system") or {}).get("packages") or {}
             if pol["os_updates"] == "all" and pkgs.get("count"):

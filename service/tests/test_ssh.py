@@ -1,0 +1,247 @@
+"""SSH-Zugang zu den Hosts: Kernlogik mit nachgebautem SSH, Läufe der echten Host-Skripte."""
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from systempflege import remote
+from systempflege.core import Core
+from systempflege.hostinfo import HostError, parse
+
+from .fake import FakePortainer
+from .test_service import FakeTime
+
+HOST_DIR = Path(remote.__file__).parent / "host"
+
+
+class FakeSsh:
+    """Hosts hinter SSH, Ausgabe wie das echte Host-Skript (über FakePortainer.host_output)."""
+
+    def __init__(self, fake):
+        self.f = fake
+        self.hosts, self.calls, self.installs = {}, [], []
+
+    def add(self, address, name):
+        self.f.host(900 + len(self.hosts), name)
+        self.hosts[address] = self.f.hosts.pop(900 + len(self.hosts))
+        return self.hosts[address]
+
+    def install_script(self, address, timeout=60):
+        if self.hosts[address].get("unreachable"):
+            raise HostError("SSH: Connection refused")
+        self.installs.append(address)
+        return True
+
+    def run(self, address, mode, arg="", timeout=300):
+        self.calls.append((address, mode, arg))
+        host = self.hosts[address]
+        s = host["sys"]
+        if host.get("unreachable"):
+            raise HostError("SSH: Connection timed out")
+        if s.get("ssh_down"):
+            s["ssh_down"] -= 1
+            if s["ssh_down"] == 0 and s["comes_back"]:
+                s.update(boot="boot-2", kernel="6.1.0-2-arm64")
+            elif s["ssh_down"] == 0:
+                s["ssh_down"] = 10**6
+            raise HostError("SSH: Connection refused")
+        out = self.f.host_output(host, mode, arg)
+        if mode == "restart":
+            s.pop("pending_down", None)
+            s["ssh_down"] = 3
+        return parse("\n".join(out))
+
+
+class SshCoreTest(unittest.TestCase):
+    def setUp(self):
+        self.f = FakePortainer()
+        self.addCleanup(self.f.close)
+        self.f.host(5, "vm")
+        self.f.add(5, "app", "a/app:latest")
+        self.ssh = FakeSsh(self.f)
+        self.kal = self.ssh.add("10.0.0.9", "kalender")
+        self.vmssh = self.ssh.add("10.0.0.5", "vm")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ft = FakeTime()
+        self.core = Core({"portainer_url": self.f.url, "portainer_token": "geheim", "ssh_runner": self.ssh,
+                          "helper_image": "ghcr.io/test/systempflege:1",
+                          "hosts": {"kalender": {"ssh": "10.0.0.9"}, "vm": {"ssh": "10.0.0.5"}}},
+                         self.tmp.name, sleep=self.ft.sleep, clock=self.ft.time)
+
+    def test_host_without_portainer(self):
+        self.assertIn("kalender", self.core.state["hosts"], "Host aus der Konfiguration ist von Anfang an da")
+        self.core.scan_containers()
+        self.core.collect_all("collect")
+        h = self.core.state["hosts"]["kalender"]
+        self.assertEqual(h["access"], "ssh")
+        self.assertTrue(h["online"])
+        self.assertEqual(h["system"]["packages"]["security"], 1)
+        self.assertEqual(self.ssh.installs.count("10.0.0.9"), 1, "Skript einmal je Version einspielen")
+        self.core.collect("kalender")
+        self.assertEqual(self.ssh.installs.count("10.0.0.9"), 1)
+
+    def test_ssh_preferred_over_helper(self):
+        self.core.scan_containers()
+        self.core.collect_all("collect")
+        self.assertEqual(self.core.state["hosts"]["vm"]["access"], "ssh")
+        self.assertEqual([c for c in self.f.host_calls if c[0] == 5], [], "kein Helfer-Container mehr")
+        self.assertIn("ep", self.core.state["hosts"]["vm"], "Container laufen weiter über Portainer")
+
+    def test_update_and_restart_via_ssh(self):
+        self.core.scan_containers()
+        self.core.collect_all("collect")
+        self.assertTrue(self.core.os_update("kalender", "security"))
+        self.assertTrue(self.core.state["hosts"]["kalender"]["system"]["packages"]["restart_needed"])
+        self.assertTrue(self.core.restart_host("kalender"))
+        h = self.core.state["hosts"]["kalender"]
+        self.assertEqual(h["system"]["boot_id"], "boot-2")
+        self.assertEqual(h["restarts"]["ok"], 1)
+        self.assertIn("sauber zurück", h["restarts"]["last"]["text"])
+
+    def test_restart_vm_with_containers_via_ssh(self):
+        self.core.scan_containers()
+        self.core.collect_all("collect")
+        self.assertTrue(self.core.restart_host("vm"))
+        self.assertEqual(self.core.state["hosts"]["vm"]["restarts"]["ok"], 1)
+
+    def test_unreachable_host_is_reported(self):
+        self.kal["unreachable"] = True
+        self.core.collect_all("collect")
+        h = self.core.state["hosts"]["kalender"]
+        self.assertFalse(h["online"])
+        self.assertIn("offline:kalender", {i["key"] for i in self.core.snapshot()["issues"]})
+        self.kal["unreachable"] = False
+        self.core.collect_all("collect")
+        self.assertNotIn("offline:kalender", {i["key"] for i in self.core.snapshot()["issues"]})
+
+    def test_night_updates_ssh_host(self):
+        self.core.scan_containers()
+        self.core.collect_all("collect")
+        self.core.set_policy("kalender", os_updates="all", restart="notify")
+        self.core.night()
+        self.assertIn(("10.0.0.9", "apply", "all"), self.ssh.calls)
+
+
+class SshRunnerTest(unittest.TestCase):
+    def runner(self, result):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append((argv, kw))
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return remote.SshRunner("/k", "/kh", run=run), calls
+
+    def test_command_line(self):
+        ok = subprocess.CompletedProcess([], 0, b"os_id=debian\nupd=a 1\nupd=b 0\n", b"")
+        r, calls = self.runner(ok)
+        info = r.run("10.0.0.9", "collect", "refresh")
+        self.assertEqual(info["upd"], ["a 1", "b 0"])
+        argv = calls[0][0]
+        self.assertEqual(argv[-3:], ["systempflege@10.0.0.9", "collect", "refresh"])
+        self.assertIn("BatchMode=yes", argv)
+        self.assertIn("StrictHostKeyChecking=accept-new", argv)
+        with self.assertRaises(ValueError):
+            r.run("10.0.0.9", "rm")
+
+    def test_connection_errors(self):
+        r, _ = self.runner(subprocess.CompletedProcess([], 255, b"", b"ssh: connect to host x port 22: No route\n"))
+        with self.assertRaisesRegex(HostError, "No route"):
+            r.run("x", "metrics")
+        r, _ = self.runner(subprocess.TimeoutExpired("ssh", 5))
+        with self.assertRaisesRegex(HostError, "Zeit"):
+            r.run("x", "metrics")
+
+    def test_install_checks_hash(self):
+        good = subprocess.CompletedProcess([], 0, f"installed={remote.script_sha()}\n".encode(), b"")
+        r, calls = self.runner(good)
+        self.assertTrue(r.install_script("x"))
+        self.assertEqual(calls[0][1]["input"], remote.HOST_SCRIPT.read_bytes())
+        r, _ = self.runner(subprocess.CompletedProcess([], 0, b"installed=falsch\n", b""))
+        with self.assertRaises(HostError):
+            r.install_script("x")
+
+
+class HostScriptTest(unittest.TestCase):
+    """Die echten Skripte, wie sie auf dem Host laufen (sudo durch einen Platzhalter ersetzt)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
+        self.lib = self.tmp / "lib"
+        self.lib.mkdir()
+        for f in ("entry.sh", "update-script.sh", "host-inner.sh"):
+            (self.lib / f).write_bytes((HOST_DIR / f).read_bytes())
+            (self.lib / f).chmod(0o755)
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        # sudo-Platzhalter: -n entfernen und den Befehl direkt ausführen
+        (bindir / "sudo").write_text('#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n')
+        (bindir / "sudo").chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", SYSTEMPFLEGE_LIB=str(self.lib))
+
+    def entry(self, command, stdin=b""):
+        env = dict(self.env, SSH_ORIGINAL_COMMAND=command)
+        res = subprocess.run(["sh", str(self.lib / "entry.sh")], env=env, input=stdin, capture_output=True)
+        return res.returncode, res.stdout.decode()
+
+    def test_entry_allows_only_known_modes(self):
+        rc, out = self.entry("metrics")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("boot_id=", out)
+        self.assertIn("script_sha=", out, "Skript meldet seinen Stand")
+        for bad in ("bash", "metrics; id", "collect $(id)", "apply rm", "collect refresh extra", "install x"):
+            rc, out = self.entry(bad)
+            self.assertNotEqual(rc, 0, bad)
+            self.assertIn("error=", out, bad)
+
+    def test_update_script(self):
+        new = (HOST_DIR / "host-inner.sh").read_bytes() + b"\n# neu\n"
+        rc, out = self.entry("install", new)
+        self.assertEqual(rc, 0, out)
+        import hashlib
+        self.assertEqual(parse(out)["installed"], hashlib.sha256(new).hexdigest())
+        rc, out = self.entry("install", b"#!/bin/sh\nrm -rf /\n")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("kein Systempflege-Skript", out)
+        broken = (HOST_DIR / "host-inner.sh").read_bytes() + b"\nif then fi (\n"
+        rc, out = self.entry("install", broken)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual((self.lib / "host-inner.sh").read_bytes(), new, "kaputtes Skript ersetzt nichts")
+
+    def test_install(self):
+        root = self.tmp / "root"
+        env = dict(self.env, SYSTEMPFLEGE_ROOT=str(root))
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample systempflege"
+        res = subprocess.run(["sh", str(HOST_DIR / "install.sh"), key, "192.168.0.2"], env=env,
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        auth = (root / "home/systempflege/.ssh/authorized_keys").read_text()
+        self.assertEqual(auth.strip(), 'restrict,command="/usr/local/lib/systempflege/entry.sh",from="192.168.0.2" '
+                         + key)
+        self.assertEqual(oct((root / "home/systempflege/.ssh/authorized_keys").stat().st_mode)[-3:], "600")
+        sudoers = (root / "etc/sudoers.d/systempflege").read_text()
+        self.assertIn("NOPASSWD: /usr/local/lib/systempflege/host-inner.sh, "
+                      "/usr/local/lib/systempflege/update-script.sh", sudoers)
+        for f in ("entry.sh", "update-script.sh", "host-inner.sh"):
+            self.assertEqual((root / "usr/local/lib/systempflege" / f).read_bytes(), (HOST_DIR / f).read_bytes())
+        for args in (["kein-schluessel"], [key, "1.2.3.4; rm"]):
+            res = subprocess.run(["sh", str(HOST_DIR / "install.sh"), *args], env=env, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0, args)
+
+    def test_docker_restart_after_containerd_update(self):
+        """apply schreibt ein apt-Skript, das nach neuem containerd Docker neu startet, auch bei Fehler."""
+        text = (HOST_DIR / "host-inner.sh").read_text()
+        self.assertIn("systemctl restart containerd docker", text)
+        start = text.index('cat > "$D/apt.sh" <<EOS')
+        body = text[start:text.index("\nEOS", start)]
+        self.assertLess(body.index("systemctl restart containerd docker"), body.index("> $D/apt.rc"),
+                        "apt.rc erst nach dem Neustart von Docker, sonst prüft der Dienst zu früh")
+
+
+if __name__ == "__main__":
+    unittest.main()
