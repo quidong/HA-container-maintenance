@@ -60,7 +60,7 @@ def make_server(core, token, port=8100):
 
             def host():
                 name = body["host"]
-                if name not in hosts or "ep" not in hosts[name]:
+                if name not in hosts or ("ep" not in hosts[name] and name not in core.ssh_hosts()):
                     raise KeyError(f"Host {name}")
                 return name
             if path == "/api/scan":

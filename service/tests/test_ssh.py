@@ -1,6 +1,10 @@
 """SSH-Zugang zu den Hosts: Kernlogik mit nachgebautem SSH, Läufe der echten Host-Skripte."""
+import json
 import os
 import subprocess
+import threading
+import urllib.error
+import urllib.request
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,9 +13,10 @@ from unittest import mock
 from systempflege import remote
 from systempflege.core import Core
 from systempflege.hostinfo import HostError, parse
+from systempflege.server import make_server
 
 from .fake import FakePortainer
-from .test_service import FakeTime
+from .test_service import TOKEN, FakeTime
 
 HOST_DIR = Path(remote.__file__).parent / "host"
 
@@ -81,6 +86,41 @@ class SshCoreTest(unittest.TestCase):
         self.assertEqual(h["system"]["packages"]["security"], 1)
         self.assertEqual(self.ssh.installs.count("10.0.0.9"), 1, "Skript einmal je Version einspielen")
         self.core.collect("kalender")
+        self.assertEqual(self.ssh.installs.count("10.0.0.9"), 1)
+
+    def test_api_accepts_host_without_portainer(self):
+        server = make_server(self.core, TOKEN, 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def call(path, body):
+            req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", json.dumps(body).encode())
+            req.add_header("Authorization", f"Bearer {TOKEN}")
+            try:
+                with urllib.request.urlopen(req) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as err:
+                return err.code
+        self.core.scan_containers()
+        self.assertEqual(call("/api/host/policy", {"host": "kalender", "os_updates": "all"}), 202)
+        self.assertEqual(self.core.policy("kalender")["os_updates"], "all")
+        self.assertEqual(call("/api/host/policy", {"host": "gibtsnicht", "os_updates": "all"}), 400)
+
+    def test_script_installed_once_when_parallel(self):
+        orig = self.ssh.install_script
+
+        def slow(address, timeout=60):
+            self.ft.sleep(0)
+            import time
+            time.sleep(0.05)
+            return orig(address, timeout)
+        self.ssh.install_script = slow
+        threads = [threading.Thread(target=self.core.collect, args=("kalender", "metrics")) for _ in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
         self.assertEqual(self.ssh.installs.count("10.0.0.9"), 1)
 
     def test_ssh_preferred_over_helper(self):

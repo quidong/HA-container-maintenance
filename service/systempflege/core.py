@@ -32,6 +32,7 @@ class Core:
         # Auch der Dienst selbst startet oft gerade nach einem Neustart seines Hosts
         self.quiet_until = clock() + STARTUP_GRACE
         self.save_lock = threading.Lock()
+        self.install_lock = threading.Lock()
         self.lock = threading.RLock()
         self.work = threading.Lock()
         self.state = {"hosts": {}, "policies": {}, "checks": {}, "maintenance": {}, "maintained": 0,
@@ -137,11 +138,12 @@ class Core:
         address = self.ssh_hosts().get(name) if self.ssh else None
         if address:
             h = self.host(name)
-            if h.get("script_sha") != script_sha():
-                self.ssh.install_script(address)
-                with self.lock:
-                    h["script_sha"] = script_sha()
-                self.log(f"{name}: Host-Skript aktualisiert")
+            with self.install_lock:  # Messung und Zyklus laufen parallel: nur einmal einspielen
+                if h.get("script_sha") != script_sha():
+                    self.ssh.install_script(address)
+                    with self.lock:
+                        h["script_sha"] = script_sha()
+                    self.log(f"{name}: Host-Skript aktualisiert")
             return self.ssh.run(address, mode, arg, timeout=timeout)
         h = self.host(name)
         if "ep" not in h:
@@ -644,8 +646,9 @@ class Core:
                 add(f"restartfail:{name}", "error", f"{label}: letzter Neustart – {last['text']}", name)
         for key, w in snap.get("watchdog", {}).items():
             add(f"watchdog:{key}", "error", f"{w['name']} ({names.get(w['host'], w['host'])}) läuft nicht und startet nicht", w["host"])
+        in_use = {f"{c['key']}:{c['tag']}" for h in snap["hosts"].values() for c in h.get("containers", []) if c.get("key")}
         for image, m in snap.get("maintenance", {}).items():
-            if m["level"] == "ungepflegt":
+            if m["level"] == "ungepflegt" and image in in_use:
                 text = f"{image.removeprefix('docker.io/').removeprefix('library/')}: {m['reason']}"
                 if m.get("successor"):
                     text += f". Alternative: {m['successor']}"

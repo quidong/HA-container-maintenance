@@ -345,6 +345,15 @@ class ServiceTest(unittest.TestCase):
         saved = json.loads((Path(self.tmp.name) / "state.json").read_text())
         self.assertEqual(saved["policies"]["vm"]["os_updates"], "security")
 
+    def test_unmaintained_only_for_images_in_use(self):
+        self.core.scan_containers()
+        c = next(c for h in self.core.state["hosts"].values() for c in h.get("containers", []) if c.get("key"))
+        bad = {"level": "ungepflegt", "reason": "alt"}
+        self.core.state["maintenance"] = {f"{c['key']}:{c['tag']}": bad, "docker.io/weg/entfernt:latest": bad}
+        keys = {i["key"] for i in self.core.issues(self.core.snapshot())}
+        self.assertIn(f"unmaintained:{c['key']}:{c['tag']}", keys)
+        self.assertNotIn("unmaintained:docker.io/weg/entfernt:latest", keys)
+
     def test_display_names(self):
         self.core.opt["names"] = {"pi": "Raspberry Pi (Server)"}
         snap = {"hosts": {"pi": {"online": False}, "vm": {"online": False}}}
