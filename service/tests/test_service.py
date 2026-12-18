@@ -206,6 +206,12 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("einmal", self.f.started)
         self.assertTrue(self.f.hosts[3]["containers"]["einmal"]["State"]["Running"])
 
+    def test_restart_ignores_deleted_container(self):
+        self.ready()
+        del self.f.hosts[5]["containers"]["app"]  # nach dem letzten Scan entfernt
+        self.assertTrue(self.core.restart_host("vm"))
+        self.assertIn("sauber zurück", self.core.state["hosts"]["vm"]["restarts"]["last"]["text"])
+
     def test_restart_never_back(self):
         self.ready()
         self.f.hosts[5]["sys"]["comes_back"] = False

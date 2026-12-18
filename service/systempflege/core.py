@@ -361,8 +361,11 @@ class Core:
         end = self.clock() + 300
         while self.clock() < end and missing:
             try:
-                running = {c["Names"][0].lstrip("/") for c in self.p.containers(h["ep"]) if c.get("State") == "running"}
-                missing = [c for c in job["expected"] if c not in running]
+                listed = self.p.containers(h["ep"])
+                running = {c["Names"][0].lstrip("/") for c in listed if c.get("State") == "running"}
+                # Ein inzwischen gelöschter Container kann nicht fehlen
+                exists = {c["Names"][0].lstrip("/") for c in listed}
+                missing = [c for c in job["expected"] if c in exists and c not in running]
             except ApiError:
                 pass
             if missing:
