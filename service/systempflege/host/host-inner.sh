@@ -165,8 +165,12 @@ if [ \$rc -eq 0 ]; then
     # laufender Kernel als fester Text (die Version enthält "+", das in einem Muster etwas anderes bedeutet)
     schutz=\$(printf '%s\\n' \$weg | grep -xF "linux-image-\$(uname -r)"; printf '%s\\n' \$weg | grep -E "^(linux-image-rpi-|raspi-|rpi-eeprom|raspberrypi-|openssh|ssh\$|sudo\$|docker|containerd|network-manager|netplan|systemd|ifupdown|proxmox-|pve-|qemu-server|lightdm|chromium|labwc|wayfire|mdadm|lvm2|cloud-init)")
     if [ -n "\$schutz" ]; then
-      echo "Systempflege: autoremove übersprungen, geschützt: \$(echo \$schutz)" >> $D/apt.log
-    else
+      # Geschützte als "behalten" markieren, dann den Rest entfernen
+      echo "Systempflege: behalte \$(echo \$schutz)" >> $D/apt.log
+      apt-mark manual \$schutz >> $D/apt.log 2>&1
+      weg=\$(apt-get -s autoremove 2>/dev/null | awk '/^Remv /{print \$2}')
+    fi
+    if [ -n "\$weg" ]; then
       echo "Systempflege: entferne überflüssige Pakete: \$(echo \$weg)" >> $D/apt.log
       apt-get -y autoremove --purge >> $D/apt.log 2>&1
     fi

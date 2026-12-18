@@ -376,13 +376,20 @@ class PackagesAndDiskTest(CleanupScriptTest):
     def env(self):
         return {"PATH": f"{self.bin}:/usr/bin:/bin", "SYSTEMPFLEGE_ROOT": str(self.root)}
 
-    def run_apply(self, removable):
+    def run_apply(self, removable, after_mark=None):
         log = Path(self.tmp.name) / "apt-calls.txt"
         log.write_text("")
         (self.root / "var/lib/systempflege").mkdir(parents=True, exist_ok=True)
         (self.root / "var/lib/systempflege/apt.log").write_text("")
+        # Nach "apt-mark manual" meldet autoremove nur noch die ungeschützten Pakete
+        rest = after_mark if after_mark is not None else "libfoo1"
+        marked = Path(self.tmp.name) / "marked"
+        if marked.exists():
+            marked.unlink()
+        self.fake("apt-mark", f'echo "apt-mark $*" >> {log}; touch {marked}')
         self.fake("apt-get", f'echo "apt-get $*" >> {log}\n'
-                  f'case "$*" in *"-s autoremove"*) for p in {removable}; do echo "Remv $p [1]"; done;; esac')
+                  f'case "$*" in *"-s autoremove"*) if [ -e {marked} ]; then L="{rest}"; else L="{removable}"; fi; '
+                  f'for p in $L; do echo "Remv $p [1]"; done;; esac')
         self.fake("systemd-run", 'shift $(($# - 2)); sh "$2"')  # Einheit sofort im Vordergrund ausführen
         self.fake("uname", 'echo 6.12.119+rpt-rpi-v8')
         res = subprocess.run(["sh", str(HOST_DIR / "host-inner.sh"), "apply", "all"], env=self.env(),
@@ -396,12 +403,19 @@ class PackagesAndDiskTest(CleanupScriptTest):
         self.assertIn("entferne überflüssige Pakete: libfoo1 linux-image-6.12.87+rpt-rpi-v8", log)
         self.assertIn("apt-get clean", calls)
 
-    def test_autoremove_skipped_when_protected(self):
-        for protected in ("raspi-config", "linux-image-6.12.119+rpt-rpi-v8", "docker-ce", "pve-manager", "lightdm"):
+    def test_protected_kept_rest_removed(self):
+        for protected in ("raspi-config", "linux-image-6.12.119+rpt-rpi-v8", "docker-ce", "pve-manager", "chromium-sandbox"):
             with self.subTest(protected):
                 calls, log = self.run_apply(f"libfoo1 {protected}")
-                self.assertNotIn("autoremove --purge", calls)
-                self.assertIn(f"autoremove übersprungen, geschützt: {protected}", log)
+                self.assertIn(f"apt-mark manual {protected}", calls)
+                self.assertIn(f"behalte {protected}", log)
+                # Danach ist das geschützte Paket nicht mehr entfernbar: der Nachbau meldet nur noch libfoo1
+                self.assertIn("apt-get -y autoremove --purge", calls)
+
+    def test_only_protected_nothing_removed(self):
+        calls, log = self.run_apply("raspi-config", after_mark="")
+        self.assertIn("apt-mark manual raspi-config", calls)
+        self.assertNotIn("autoremove --purge", calls)
 
     def test_root_lv_grown(self):
         log = Path(self.tmp.name) / "lvm.txt"
