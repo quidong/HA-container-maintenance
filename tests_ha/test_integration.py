@@ -109,7 +109,8 @@ async def test_entities(hass: HomeAssistant, aioclient_mock):
     assert hass.states.get(eid(hass, "binary_sensor", "_stoerung")).state == "off"
     assert hass.states.get(eid(hass, "sensor", "_pi_db_systemzustand")).state == "unhealthy"
     alt = hass.states.get(eid(hass, "sensor", "_alte_images"))
-    assert alt.state == "3" and alt.attributes["groesse_gb"] == 3.0 and alt.attributes["je_host"] == {"pi": "3 (3.0 GB)"}
+    assert alt.state == "3" and alt.attributes["unit_of_measurement"] == "Images" and alt.attributes["groesse"] == "3,0 GB"
+    assert alt.attributes["groesse_gb"] == 3.0 and alt.attributes["je_host"] == {"pi": "3 (3.0 GB)"}
     reg = er.async_get(hass)
     assert not [e for e in reg.entities.values() if e.unique_id.endswith("_pi_web_systemzustand")], \
         "ohne Healthcheck kein Zustandssensor"

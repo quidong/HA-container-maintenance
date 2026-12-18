@@ -249,6 +249,7 @@ class UnusedImages(ServiceEntity, SensorEntity):
     """Images ohne Container auf allen Hosts (was „Alte Images entfernen“ löscht)."""
     _attr_icon = "mdi:layers-remove"
     _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "Images"
 
     def __init__(self, c):
         super().__init__(c, "alte_images")
@@ -266,6 +267,7 @@ class UnusedImages(ServiceEntity, SensorEntity):
     def extra_state_attributes(self):
         hosts = self._hosts()
         gb = lambda b: round(b / 1024 ** 3, 1)
-        return {"groesse_gb": gb(sum(x["bytes"] for x in hosts.values())),
+        total = gb(sum(x["bytes"] for x in hosts.values()))
+        return {"groesse_gb": total, "groesse": f"{total:.1f} GB".replace(".", ","),
                 "aelter_24h": sum(x.get("old", 0) for x in hosts.values()),
                 "je_host": {n: f"{x['count']} ({gb(x['bytes'])} GB)" for n, x in sorted(hosts.items()) if x["count"]}}
