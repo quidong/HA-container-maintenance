@@ -4,7 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from .images import kind, parse
 from .portainer import ApiError
 
-HELPER = "container-pflege-helfer"
+HELPER = "systempflege-helfer"
+HOST_HELPER = "systempflege-host"
 DOCKER_TYPES = (1, 2, 4)  # lokal, Agent, Edge-Agent
 OPT_OUT = "com.centurylinklabs.watchtower.enable"
 
@@ -37,7 +38,7 @@ class Scanner:
                     if err.status == 404:
                         continue  # inzwischen entfernt
                     raise
-                if c["name"] != HELPER:
+                if c["name"] != HELPER and not c["name"].startswith(HOST_HELPER):
                     host["containers"].append(c)
         except ApiError as err:
             host.update(online=False, error=str(err), containers=[])
@@ -65,6 +66,10 @@ class Scanner:
             "tag": ref.tag if ref else None,
             "kind": kind(ref),
             "running": bool(info["State"].get("Running")),
+            "state": info["State"].get("Status", ""),
+            "health": (info["State"].get("Health") or {}).get("Status", ""),
+            "restart_policy": (info.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name", ""),
+            "stack": labels.get("com.docker.compose.project", ""),
             "excluded": name in self.exclude or str(labels.get(OPT_OUT, "")).lower() == "false",
             "version": img_labels.get("org.opencontainers.image.version") or "",
             "source": img_labels.get("org.opencontainers.image.source") or "",

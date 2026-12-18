@@ -1,0 +1,294 @@
+import json
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Thread
+from unittest import mock
+
+from systempflege import core as core_mod
+from systempflege import updater as updater_mod
+from systempflege.core import Core
+from systempflege.hostinfo import flavor, parse, restart_needed, summarize, throttle
+from systempflege.images import kind, parse as parse_image
+from systempflege.maintenance import Checker, LookupFailed, os_support, rate
+from systempflege.server import make_server
+
+from .fake import NEW, FakePortainer
+
+NOW = datetime(2026, 12, 18, tzinfo=timezone.utc)
+TOKEN = "t" * 32
+
+
+class FakeTime:
+    def __init__(self):
+        self.t = 1_800_000_000.0
+
+    def time(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class Pure(unittest.TestCase):
+    def test_images(self):
+        ref = parse_image("nginx:alpine")
+        self.assertEqual((ref.key, ref.tag), ("docker.io/library/nginx", "alpine"))
+        self.assertEqual(kind(parse_image("portainer/agent:lts")), "agent")
+        self.assertEqual(kind(parse_image("postgres:16")), "db")
+
+    def test_kernel(self):
+        self.assertEqual(flavor("6.12.93+rpt-rpi-v8"), "rpt-rpi-v8")
+        self.assertEqual(flavor("7.0.0-42-generic"), "generic")
+        pi = {"kernel": "6.12.93+rpt-rpi-v8", "modules": "6.12.87+rpt-rpi-v8 6.12.93+rpt-rpi-2712 6.12.93+rpt-rpi-v8"}
+        self.assertFalse(restart_needed(pi))
+        pi["modules"] += " 6.12.100+rpt-rpi-v8"
+        self.assertTrue(restart_needed(pi), "numerisch, nicht alphabetisch vergleichen")
+        self.assertTrue(restart_needed({"kernel": "x", "reboot_flag": "1"}))
+
+    def test_throttle(self):
+        self.assertEqual(throttle("0xe0000")["since_boot"], ["Takt begrenzt", "gedrosselt", "Temperaturgrenze"])
+        self.assertFalse(throttle("0xe0000")["undervoltage"])
+        self.assertTrue(throttle("0x50005")["undervoltage"])
+        self.assertIsNone(throttle("kaputt"))
+
+    def test_parse_real_pi_output(self):
+        text = Path(__file__).with_name("pi_collect.txt").read_text()
+        s = summarize(parse(text))
+        self.assertEqual(s["os_version"], "12")
+        self.assertEqual(s["metrics"]["temp_c"], 70.6)
+        self.assertEqual(s["metrics"]["disks"][1]["mount"], "/mnt/raid")
+        self.assertTrue(s["metrics"]["raid"][0]["ok"])
+        self.assertEqual((s["packages"]["count"], s["packages"]["security"]), (3, 2))
+        self.assertFalse(s["packages"]["restart_needed"])
+
+    def test_maintenance(self):
+        self.assertEqual(rate("x", 12, True, 1, None, 1)[0], "ungepflegt")
+        self.assertEqual(rate("x", 12, False, 1, None, 1)[0], "ok")
+
+        def fetcher(url, token=None):
+            if "github" in url:
+                return {"archived": True, "pushed_at": "2025-12-17T00:00:00Z"}
+            return {"last_updated": "2023-11-11T00:00:00Z"}
+        got = Checker(12, fetcher=fetcher, now=NOW).check("docker.io/containrrr/watchtower", "latest")
+        self.assertEqual(got["level"], "ungepflegt")
+
+    def test_os_support(self):
+        cycles = [{"cycle": "13", "eol": "2028-08-09", "extendedSupport": "2030-06-30"},
+                  {"cycle": "12", "eol": "2026-06-10", "extendedSupport": "2028-06-30"}]
+        got = os_support("debian", "12", NOW, lambda url, token=None: cycles)
+        self.assertEqual(got["eol"], "2028-06-30")
+        ubuntu = [{"cycle": "26.04", "eol": "2031-05-29", "extendedSupport": "2036-04-01"}]
+        self.assertEqual(os_support("ubuntu", "26.04", NOW, lambda u, token=None: ubuntu)["eol"], "2031-05-29")
+
+        def broken(url, token=None):
+            raise LookupFailed("x")
+        self.assertIsNone(os_support("debian", "12", NOW, broken))
+
+
+class ServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.f = f = FakePortainer()
+        self.addCleanup(f.close)
+        f.host(3, "pi", type=1)
+        f.host(5, "vm")
+        f.add(3, "portainer", "portainer/portainer-ce:lts")
+        f.add(3, "web", "nginx:alpine", digest=NEW)
+        f.add(3, "einmal", "alpine:3", running=False, policy="no")
+        f.add(5, "portainer_agent", "portainer/agent:lts")
+        f.add(5, "app", "a/app:latest")
+        for ref in ("portainer/portainer-ce:lts", "library/nginx:alpine", "portainer/agent:lts", "a/app:latest"):
+            f.remote["docker.io/" + ref] = NEW
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ft = FakeTime()
+        self.core = self.make()
+        patch = mock.patch.object(updater_mod.Updater, "__init__", self.fast(updater_mod.Updater.__init__))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    @staticmethod
+    def fast(original):
+        def init(obj, *args, **kw):
+            kw.update(sleep=lambda s: time.sleep(0.01), clock=lambda: time.monotonic() * 60)
+            original(obj, *args, **kw)
+        return init
+
+    def make(self, **opt):
+        options = {"portainer_url": self.f.url, "portainer_token": "geheim",
+                   "helper_image": "ghcr.io/test/systempflege:1", **opt}
+        return Core(options, self.tmp.name, sleep=self.ft.sleep, clock=self.ft.time)
+
+    def logs(self):
+        return "\n".join(line["text"] for line in self.core.state["log"])
+
+    def ready(self):
+        self.core.scan_containers()
+        self.core.collect_all("collect")
+
+    def test_scan_and_collect(self):
+        self.ready()
+        pi = self.core.state["hosts"]["pi"]
+        self.assertEqual({c["name"]: c["status"] for c in pi["containers"]}["portainer"], "update")
+        self.assertEqual(pi["system"]["packages"]["security"], 1)
+        modes = [cmd for _, cmd, _ in self.f.host_calls]
+        self.assertIn(["collect", "refresh"], modes, "Paketlisten beim ersten Mal auffrischen")
+        hc = self.f.host_calls[0][2]
+        self.assertEqual((hc["Privileged"], hc["PidMode"], hc["NetworkMode"]), (True, "host", "none"))
+        for host in self.f.hosts.values():
+            self.assertFalse([n for n in host["containers"] if n.startswith("systempflege-host")], "Helfer aufgeräumt")
+        self.core.collect_all("collect")
+        self.assertEqual(self.f.host_calls[-1][1], ["collect"], "innerhalb von 20 h nicht erneut auffrischen")
+
+    def test_issues(self):
+        self.ready()
+        keys = {i["key"] for i in self.core.snapshot()["issues"]}
+        self.assertIn("disk:pi:/", keys)
+        self.assertIn("raid:pi:md0", keys)
+        self.assertIn("voltage:pi", keys)
+        self.assertIn("security:pi", keys)
+        self.assertNotIn("temp:pi", keys)
+
+    def test_security_update_then_restart(self):
+        self.ready()
+        self.assertTrue(self.core.os_update("pi", "security"))
+        pkgs = self.core.state["hosts"]["pi"]["system"]["packages"]
+        self.assertEqual((pkgs["security"], pkgs["count"]), (0, 1))
+        self.assertTrue(pkgs["restart_needed"], "neuer Kernel installiert")
+        self.assertIsNone(self.core.state["job"])
+        self.assertTrue(self.core.restart_host("pi"))
+        h = self.core.state["hosts"]["pi"]
+        self.assertEqual(h["system"]["boot_id"], "boot-2")
+        self.assertEqual(h["restarts"]["ok"], 1)
+        self.assertFalse(h["system"]["packages"]["restart_needed"])
+
+    def test_failed_update(self):
+        self.ready()
+        self.f.hosts[5]["sys"]["apt_fails"] = "100"
+        self.assertFalse(self.core.os_update("vm", "all"))
+        self.assertIn("Fehler 100", self.logs())
+
+    def test_restart_container_missing(self):
+        self.ready()
+        self.f.hosts[5]["containers"]["app"]["stays_down"] = True
+        self.f.hosts[5]["containers"]["app"]["State"] = {"Running": False, "Status": "exited"}
+        self.f.hosts[5]["containers"]["portainer_agent"]["State"] = {"Running": False, "Status": "exited"}
+        self.core.state["hosts"]["vm"]["containers"][1]["running"] = True
+        self.assertFalse(self.core.restart_host("vm"))
+        last = self.core.state["hosts"]["vm"]["restarts"]["last"]
+        self.assertIn("app", last["text"])
+        self.assertIn("restartfail:vm", {i["key"] for i in self.core.snapshot()["issues"]})
+
+    def test_restart_never_back(self):
+        self.ready()
+        self.f.hosts[5]["sys"]["comes_back"] = False
+        self.assertFalse(self.core.restart_host("vm"))
+        self.assertIn("nicht neu gestartet zurück", self.core.state["hosts"]["vm"]["restarts"]["last"]["text"])
+
+    def test_resume_after_own_restart(self):
+        self.ready()
+        self.core.restart_host  # noqa
+        self.f.host_output(self.f.hosts[3], "restart", "")
+        self.core.state["job"] = {"type": "restart", "host": "pi", "started": self.ft.time(), "boot_id": "boot-1",
+                                  "expected": ["portainer"]}
+        self.core.save()
+        again = self.make()
+        self.assertTrue(again._verify_restart("pi"))
+
+    def test_night_policies(self):
+        self.ready()
+        self.core.set_policy("pi", os_updates="security", restart="auto")
+        self.core.set_policy("vm", os_updates="manual")
+        self.core.night()
+        modes = [(eid, cmd[0]) for eid, cmd, _ in self.f.host_calls]
+        self.assertIn((3, "apply"), modes)
+        self.assertNotIn((5, "apply"), modes)
+        self.assertIn((3, "restart"), modes)
+        with self.assertRaises(ValueError):
+            self.core.set_policy("pi", os_updates="alles")
+
+    def test_watchdog(self):
+        self.core.scan_containers()
+        self.f.hosts[5]["containers"]["app"]["State"] = {"Running": False, "Status": "exited", "ExitCode": 1}
+        self.core.watchdog()
+        self.assertIn("app", self.f.started)
+        self.assertNotIn("einmal", self.f.started, "Container ohne Neustart-Regel nicht anfassen")
+        self.assertEqual(self.core.state["watchdog"], {})
+        self.f.hosts[5]["containers"]["app"].update(stays_down=True, State={"Running": False, "Status": "exited"})
+        self.core.watchdog()
+        self.assertIn("vm/app", self.core.state["watchdog"])
+        with self.core.work:
+            self.core.watchdog()  # während einer Aufgabe passiert nichts
+
+    def test_container_update(self):
+        self.core.scan_containers()
+        todo = self.core.select([["pi", "portainer"], ["vm", "portainer_agent"], ["vm", "gibtsnicht"]])
+        self.assertEqual([c["name"] for c in todo], ["portainer", "portainer_agent"])
+        self.core.update_containers(todo)
+        self.assertEqual(self.f.updated, ["portainer", "portainer_agent"])
+
+    def test_prune(self):
+        self.core.scan_containers()
+        self.core.prune()
+        self.assertIn("5 MB frei", self.logs())
+
+    def test_schedule(self):
+        clock = {"now": datetime(2026, 12, 18, 3, 5)}
+        self.core.now = lambda: clock["now"]
+        with mock.patch.object(self.core, "start", return_value=True) as start:
+            self.core.tick()
+            self.assertEqual(start.call_args[0][0], "Nächtliche Wartung")
+            start.reset_mock()
+            self.core.tick()
+            self.assertNotEqual(start.call_args[0][0] if start.called else "", "Nächtliche Wartung")
+
+    def test_checks(self):
+        server = make_server(self.core, TOKEN, 0)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.core.opt["checks"] = [{"name": "dienst", "type": "http", "target": f"http://127.0.0.1:{server.server_port}/health"},
+                                   {"name": "tot", "type": "tcp", "target": "127.0.0.1:1"}]
+        self.core.run_checks()
+        self.assertTrue(self.core.state["checks"]["dienst"]["ok"])
+        self.assertFalse(self.core.state["checks"]["tot"]["ok"])
+
+    def test_api(self):
+        server = make_server(self.core, TOKEN, 0)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        def call(path, body=None, token=TOKEN):
+            req = urllib.request.Request(base + path, None if body is None else json.dumps(body).encode())
+            if token:
+                req.add_header("Authorization", f"Bearer {token}")
+            try:
+                with urllib.request.urlopen(req) as resp:
+                    return resp.status, json.loads(resp.read())
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read())
+        self.core.scan_containers()
+        self.assertEqual(call("/health", token=None)[0], 200)
+        self.assertEqual(call("/api/state", token=None)[0], 401)
+        self.assertEqual(call("/api/state", token="falsch" * 6)[0], 401)
+        code, state = call("/api/state")
+        self.assertEqual(code, 200)
+        self.assertNotIn("geheim", json.dumps(state))
+        self.assertEqual(call("/api/host/policy", {"host": "pi", "os_updates": "all"})[0], 202)
+        self.assertEqual(call("/api/state")[1]["hosts"]["pi"]["policy"]["os_updates"], "all")
+        self.assertEqual(call("/api/host/policy", {"host": "pi", "restart": "jetzt"})[0], 400)
+        self.assertEqual(call("/api/host/restart", {"host": "unbekannt"})[0], 400)
+        self.assertEqual(call("/api/os/update", {"host": "pi", "kind": "alles"})[0], 400)
+        self.assertEqual(call("/api/containers/update", {"targets": []})[0], 400)
+        with self.assertRaises(SystemExit):
+            make_server(self.core, "kurz", 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

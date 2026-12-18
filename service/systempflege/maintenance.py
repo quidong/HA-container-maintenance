@@ -116,3 +116,24 @@ class Checker:
             "successor": SUCCESSORS.get(key) if level in ("ungepflegt", "beobachten") else None,
             "complete": not problems,
         }
+
+
+def os_support(os_id, version, now=None, fetcher=fetch):
+    """Ende der Sicherheitsupdates laut endoflife.date. None, wenn unbekannt."""
+    product = {"debian": "debian", "ubuntu": "ubuntu", "raspbian": "debian"}.get(os_id or "")
+    if not product or not version:
+        return None
+    now = now or datetime.now(timezone.utc)
+    try:
+        cycles = fetcher(f"https://endoflife.date/api/{product}.json") or []
+    except LookupFailed:
+        return None
+    for cycle in cycles:
+        if str(cycle.get("cycle")) == str(version) or str(version).startswith(str(cycle.get("cycle")) + "."):
+            eol = cycle.get("extendedSupport") if product == "debian" and isinstance(cycle.get("extendedSupport"), str) else None
+            eol = eol or cycle.get("eol")
+            if not isinstance(eol, str):
+                return {"eol": None, "days_left": None}
+            left = (datetime.fromisoformat(eol).replace(tzinfo=timezone.utc) - now).days
+            return {"eol": eol, "days_left": left}
+    return None

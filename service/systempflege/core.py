@@ -1,0 +1,558 @@
+"""Ablaufsteuerung: Zustand, Zeitplan, Aufgaben und Nachkontrollen."""
+import copy
+import json
+import os
+import threading
+import time
+import urllib.parse
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from .checks import check
+from .hostinfo import HostError, HostHelper, summarize
+from .maintenance import Checker, os_support
+from .portainer import ApiError, Portainer
+from .scan import DOCKER_TYPES, HELPER, HOST_HELPER, Scanner
+from .updater import UpdateFailed, Updater
+
+OS_POLICIES = ("manual", "security", "all")
+RESTART_POLICIES = ("notify", "auto")
+WATCH_POLICIES = ("always", "unless-stopped", "on-failure")
+DAY, WEEK = 86400, 7 * 86400
+
+
+class Core:
+    def __init__(self, options, data_dir="/data", sleep=time.sleep, clock=time.time, now=datetime.now):
+        self.opt = options
+        self.data = Path(data_dir)
+        self.sleep, self.clock, self.now = sleep, clock, now
+        self.lock = threading.RLock()
+        self.work = threading.Lock()
+        self.state = {"hosts": {}, "policies": {}, "checks": {}, "maintenance": {}, "maintained": 0,
+                      "scanned": 0, "pruned": 0, "night_done": "", "job": None, "busy": None, "log": [],
+                      "watchdog": {}, "error": None}
+        try:
+            saved = json.loads((self.data / "state.json").read_text())
+            self.state.update(saved, busy=None)
+        except (OSError, ValueError):
+            pass
+        self.p = Portainer(options.get("portainer_url", ""), options.get("portainer_token", ""),
+                           options.get("verify_ssl", True))
+        self.helper = HostHelper(self.p, options.get("helper_image", "ghcr.io/quidong/systempflege:latest"),
+                                 sleep=sleep)
+
+    # --- Grundlagen ----------------------------------------------------
+    @property
+    def configured(self):
+        return bool(self.opt.get("portainer_url") and self.opt.get("portainer_token"))
+
+    def log(self, text):
+        print(self.now().strftime("%H:%M:%S"), text, flush=True)
+        with self.lock:
+            self.state["log"] = (self.state["log"] + [{"t": self.clock(), "text": text}])[-300:]
+
+    def save(self):
+        with self.lock:
+            text = json.dumps(self.state)
+        tmp = self.data / "state.tmp"
+        tmp.write_text(text)
+        os.replace(tmp, self.data / "state.json")
+
+    def host(self, name):
+        with self.lock:
+            return self.state["hosts"].setdefault(name, {"name": name})
+
+    def policy(self, name):
+        with self.lock:
+            pol = self.state["policies"].setdefault(name, {})
+            pol.setdefault("os_updates", "manual")
+            pol.setdefault("restart", "notify")
+            return dict(pol)
+
+    def set_policy(self, name, os_updates=None, restart=None):
+        if os_updates is not None and os_updates not in OS_POLICIES:
+            raise ValueError("os_updates")
+        if restart is not None and restart not in RESTART_POLICIES:
+            raise ValueError("restart")
+        with self.lock:
+            if name not in self.state["hosts"]:
+                raise KeyError(name)
+            pol = self.state["policies"].setdefault(name, {})
+            if os_updates is not None:
+                pol["os_updates"] = os_updates
+            if restart is not None:
+                pol["restart"] = restart
+        self.log(f"{name}: Regeln geändert ({self.policy(name)})")
+        self.save()
+
+    def start(self, label, func, *args):
+        """Hintergrundaufgabe; False, wenn schon eine läuft."""
+        if not self.configured or not self.work.acquire(blocking=False):
+            return False
+        with self.lock:
+            self.state["busy"] = label
+
+        def run():
+            try:
+                func(*args)
+            except Exception as err:  # eine Aufgabe darf den Dienst nie beenden
+                self.log(f"Fehler in „{label}“: {err}")
+            finally:
+                with self.lock:
+                    self.state["busy"] = None
+                self.save()
+                self.work.release()
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def endpoints(self):
+        return {e["Name"]: e["Id"] for e in self.p.endpoints() if e.get("Type") in DOCKER_TYPES}
+
+    # --- Container -----------------------------------------------------
+    def scan_containers(self):
+        try:
+            hosts = Scanner(self.p, self.opt.get("exclude") or []).run()
+        except ApiError as err:
+            with self.lock:
+                self.state["error"] = f"Portainer: {err}"
+            self.log(f"Portainer nicht abfragbar: {err}")
+            return
+        with self.lock:
+            self.state["error"] = None
+            self.state["scanned"] = self.clock()
+            for h in hosts:
+                entry = self.state["hosts"].setdefault(h["name"], {"name": h["name"]})
+                entry.update(ep=h["id"], online=h["online"], error=h["error"])
+                if h["online"]:
+                    entry["containers"] = h["containers"]
+        self.log(f"Container geprüft: {len(self._containers('update'))} Updates")
+
+    def _containers(self, status=None):
+        with self.lock:
+            return [dict(c, host=n) for n, h in self.state["hosts"].items() for c in h.get("containers", [])
+                    if status is None or c["status"] == status]
+
+    def select(self, targets):
+        wanted = {(str(h), str(n)) for h, n in targets}
+        order = {"portainer": 0, "agent": 1}
+        found = [c for c in self._containers("update")
+                 if (c["host"], c["name"]) in wanted and c["running"] and not c["excluded"]]
+        return sorted(found, key=lambda c: (order.get(c["kind"], 2), c["host"], c["name"]))
+
+    def update_containers(self, containers):
+        for i, c in enumerate(containers):
+            label = f"{c['name']} ({c['host']})"
+            with self.lock:
+                self.state["busy"] = f"Aktualisiere {label}, {i + 1} von {len(containers)}"
+            updater = Updater(self.p, lambda t, label=label: self.log(f"{label}: {t}"), self._portainer_backup,
+                              sleep=self.sleep)
+            try:
+                replaced = updater.update(c["ep"], c["name"], c["kind"])
+                self.log(f"{label}: " + ("aktualisiert und läuft" if replaced else "war schon aktuell"))
+            except UpdateFailed as err:
+                self._fail(f"{label}: Update fehlgeschlagen – {err}")
+                if c["kind"] in ("portainer", "agent"):
+                    self.log("Abbruch der restlichen Updates")
+                    break
+        self.scan_containers()
+
+    def _portainer_backup(self, content):
+        if not content:
+            raise UpdateFailed("Portainer-Sicherung ist leer")
+        folder = self.data / "portainer-sicherung"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        path = folder / f"portainer-{self.now():%Y%m%d-%H%M%S}.tar.gz"
+        path.touch(mode=0o600)
+        path.write_bytes(content)
+        for old in sorted(folder.glob("portainer-*.tar.gz"))[:-3]:
+            old.unlink()
+
+    def _fail(self, text):
+        self.log(text)
+        with self.lock:
+            self.state.setdefault("failures", [])
+            self.state["failures"] = (self.state["failures"] + [{"t": self.clock(), "text": text}])[-20:]
+
+    # --- Watchdog ------------------------------------------------------
+    def watchdog(self):
+        """Startet Container neu, die laufen sollten. Nicht während Updates oder Neustarts."""
+        if self.work.locked():
+            return
+        try:
+            eps = self.endpoints()
+        except ApiError as err:
+            self.log(f"Watchdog: Portainer nicht erreichbar: {err}")
+            return
+        found = {}
+        for name, ep in eps.items():
+            try:
+                items = self.p.containers(ep)
+            except ApiError:
+                continue
+            for item in items:
+                cname = item["Names"][0].lstrip("/")
+                if item.get("State") == "running" or cname.startswith((HELPER, HOST_HELPER)):
+                    continue
+                try:
+                    info = self.p.inspect(ep, item["Id"])
+                except ApiError:
+                    continue
+                policy = info["HostConfig"]["RestartPolicy"]["Name"]
+                if policy not in WATCH_POLICIES or cname in (self.opt.get("exclude") or []):
+                    continue
+                if policy == "on-failure" and info["State"].get("ExitCode") == 0:
+                    continue
+                found[f"{name}/{cname}"] = (ep, item["Id"], name, cname)
+        for key, (ep, cid, host, cname) in found.items():
+            try:
+                self.p.docker(ep, "POST", f"/containers/{cid}/start")
+                self.log(f"Watchdog: {cname} ({host}) neu gestartet")
+            except ApiError as err:
+                self.log(f"Watchdog: {cname} ({host}) startet nicht: {err}")
+        if found:
+            self.sleep(60)
+        still = {}
+        for key, (ep, cid, host, cname) in found.items():
+            try:
+                state = self.p.inspect(ep, cid)["State"]
+                ok = state.get("Running") and not state.get("Restarting")
+            except ApiError:
+                ok = False
+            if not ok:
+                still[key] = {"host": host, "name": cname, "since": self.state["watchdog"].get(key, {}).get("since", self.clock())}
+        with self.lock:
+            self.state["watchdog"] = still
+        for key in still:
+            self.log(f"Watchdog: {key} bleibt gestört")
+
+    # --- Betriebssystem ------------------------------------------------
+    def collect(self, name, mode="collect", refresh=False):
+        h = self.host(name)
+        if "ep" not in h:
+            return None
+        try:
+            info = summarize(self.helper.run(h["ep"], mode, "refresh" if refresh else "", timeout=600))
+        except HostError as err:
+            with self.lock:
+                h["system_error"] = str(err)
+            return None
+        with self.lock:
+            h.pop("system_error", None)
+            if mode == "metrics":
+                h.setdefault("system", {}).update({k: v for k, v in info.items() if k != "packages"})
+            else:
+                h["system"] = info
+            h["system_time"] = self.clock()
+            if refresh:
+                h["refreshed"] = self.clock()
+        return info
+
+    def collect_all(self, mode="collect"):
+        with self.lock:
+            names = [n for n, h in self.state["hosts"].items() if h.get("online") and "ep" in h]
+        for name in names:
+            h = self.host(name)
+            refresh = mode == "collect" and self.clock() - h.get("refreshed", 0) > 20 * 3600
+            self.collect(name, mode, refresh)
+
+    def os_update(self, name, kind):
+        """kind: security oder all. Wartet, bis apt fertig ist."""
+        h = self.host(name)
+        self.log(f"{name}: Betriebssystem-Update ({'Sicherheit' if kind == 'security' else 'alle Pakete'}) beginnt")
+        try:
+            res = self.helper.run(h["ep"], "apply", kind, timeout=600)
+        except HostError as err:
+            self._fail(f"{name}: OS-Update nicht gestartet – {err}")
+            return False
+        if res.get("nothing"):
+            self.log(f"{name}: keine passenden Updates")
+            return True
+        if not res.get("started"):
+            self._fail(f"{name}: OS-Update nicht gestartet – {res.get('error', 'unbekannt')}")
+            return False
+        with self.lock:
+            self.state["job"] = {"type": "os", "host": name, "kind": kind, "started": self.clock()}
+        self.save()
+        return self._wait_os(name)
+
+    def _wait_os(self, name, limit=3600):
+        job = self.state["job"]
+        end = job["started"] + limit
+        while self.clock() < end:
+            self.sleep(15)
+            try:
+                info = self.helper.run(self.host(name)["ep"], "status", timeout=120)
+            except HostError:
+                continue  # Docker oder Agent starten gerade neu
+            # apply löscht apt.rc vor dem Start: liegt es wieder da, ist dieser Lauf fertig
+            if "apt_running" not in info and info.get("apt_rc"):
+                rc = info["apt_rc"]
+                with self.lock:
+                    self.state["job"] = None
+                self.collect(name)
+                if rc == "0":
+                    self.log(f"{name}: Betriebssystem-Update fertig")
+                    return True
+                self._fail(f"{name}: OS-Update mit Fehler {rc}: " + " | ".join(info.get("log", [])[-3:]))
+                return False
+        with self.lock:
+            self.state["job"] = None
+        self._fail(f"{name}: OS-Update nach {limit // 60} Minuten nicht fertig")
+        return False
+
+    def restart_host(self, name):
+        h = self.host(name)
+        before = self.collect(name, "metrics")
+        if not before:
+            self._fail(f"{name}: vor dem Neustart nicht erreichbar")
+            return False
+        expected = sorted({c["name"] for c in h.get("containers", [])
+                           if c["running"] and c.get("restart_policy") in WATCH_POLICIES})
+        with self.lock:
+            self.state["job"] = {"type": "restart", "host": name, "started": self.clock(),
+                                 "boot_id": before["boot_id"], "expected": expected}
+        self.save()
+        try:
+            res = self.helper.run(h["ep"], "restart", timeout=120)
+        except HostError as err:
+            # Der Host kann schon herunterfahren, bevor die Antwort gelesen ist: die Nachkontrolle entscheidet
+            self.log(f"{name}: Antwort beim Auslösen verloren ({err}), prüfe trotzdem")
+            res = {"started": "?"}
+        if not res.get("started"):
+            with self.lock:
+                self.state["job"] = None
+            self._fail(f"{name}: Neustart nicht ausgelöst – {res.get('error', '')}")
+            return False
+        self.log(f"{name}: Neustart ausgelöst, warte auf Rückkehr")
+        return self._verify_restart(name)
+
+    def _verify_restart(self, name, limit=900):
+        job = self.state["job"]
+        h = self.host(name)
+        end, back = job["started"] + limit, None
+        while self.clock() < end and back is None:
+            self.sleep(20)
+            try:
+                eps = self.endpoints()
+                ep = eps.get(name)
+                if ep is None:
+                    continue
+                with self.lock:
+                    h["ep"] = ep
+                info = summarize(self.helper.run(ep, "metrics", timeout=120))
+                if info.get("boot_id") and info["boot_id"] != job["boot_id"]:
+                    back = self.clock()
+            except (ApiError, HostError):
+                continue
+        if back is None:
+            return self._restart_result(name, False, "nach 15 Minuten nicht neu gestartet zurück")
+        self.log(f"{name}: wieder erreichbar nach {int(back - job['started'])} s, prüfe Container")
+        missing = job["expected"]
+        end = self.clock() + 300
+        while self.clock() < end and missing:
+            try:
+                running = {c["Names"][0].lstrip("/") for c in self.p.containers(h["ep"]) if c.get("State") == "running"}
+                missing = [c for c in job["expected"] if c not in running]
+            except ApiError:
+                pass
+            if missing:
+                self.sleep(15)
+        if missing:
+            return self._restart_result(name, False, "nicht wieder gestartet: " + ", ".join(missing))
+        return self._restart_result(name, True, f"sauber zurück nach {int(self.clock() - job['started'])} s")
+
+    def _restart_result(self, name, ok, text):
+        h = self.host(name)
+        with self.lock:
+            self.state["job"] = None
+            stats = h.setdefault("restarts", {"ok": 0, "failed": 0})
+            stats["ok" if ok else "failed"] += 1
+            stats["last"] = {"t": self.clock(), "ok": ok, "text": text}
+        (self.log if ok else self._fail)(f"{name}: Neustart {'erfolgreich' if ok else 'PROBLEM'} – {text}")
+        self.collect(name)
+        self.scan_containers()
+        return ok
+
+    def resume(self):
+        """Nach eigenem Neustart eine unterbrochene Aufgabe fortsetzen."""
+        job = self.state.get("job")
+        if not job:
+            return
+        self.log(f"Setze unterbrochene Aufgabe fort: {job['type']} auf {job['host']}")
+        if job["type"] == "os":
+            self.start("Warte auf OS-Update", self._wait_os, job["host"])
+        elif job["type"] == "restart":
+            self.start("Prüfe Neustart", self._verify_restart, job["host"])
+
+    # --- Nacht, Pflege, Aufräumen ----------------------------------------
+    def night(self):
+        """Automatische Updates und Neustarts laut Regeln je Host."""
+        with self.lock:
+            names = sorted(n for n, h in self.state["hosts"].items() if h.get("online") and "ep" in h)
+        for name in names:
+            pol, pkgs = self.policy(name), (self.host(name).get("system") or {}).get("packages") or {}
+            if pol["os_updates"] == "all" and pkgs.get("count"):
+                self.os_update(name, "all")
+            elif pol["os_updates"] == "security" and pkgs.get("security"):
+                self.os_update(name, "security")
+        for name in names:
+            pkgs = (self.host(name).get("system") or {}).get("packages") or {}
+            if self.policy(name)["restart"] == "auto" and pkgs.get("restart_needed"):
+                if not self.restart_host(name):
+                    self.log("Weitere automatische Neustarts heute abgebrochen")
+                    break
+
+    def check_maintenance(self):
+        checker = Checker(self.opt.get("max_age_months", 12), self.opt.get("github_token"))
+        images, result = {}, {}
+        for c in self._containers():
+            if c["key"] and c["status"] != "eigen":
+                images.setdefault((c["key"], c["tag"]), c["source"])
+        with self.lock:
+            old = dict(self.state["maintenance"])
+        for (key, tag), source in sorted(images.items()):
+            found = checker.check(key, tag, source)
+            if not found["complete"] and found["level"] != "ungepflegt" and found["image"] in old:
+                found = old[found["image"]]
+            result[found["image"]] = found
+        with self.lock:
+            hosts = list(self.state["hosts"].values())
+        for h in hosts:
+            sysinfo = h.get("system") or {}
+            support = os_support(sysinfo.get("os_id"), sysinfo.get("os_version"))
+            if support is not None:
+                with self.lock:
+                    h["os_support"] = support
+        with self.lock:
+            self.state["maintenance"], self.state["maintained"] = result, self.clock()
+        bad = sum(1 for v in result.values() if v["level"] == "ungepflegt")
+        self.log(f"Pflege-Check fertig: {bad} von {len(result)} Images ungepflegt")
+
+    def prune(self):
+        filters = urllib.parse.quote(json.dumps({"dangling": ["false"], "until": ["24h"]}))
+        with self.lock:
+            eps = [(n, h["ep"]) for n, h in self.state["hosts"].items() if h.get("online") and "ep" in h]
+        for name, ep in eps:
+            try:
+                res = self.p.docker(ep, "POST", f"/images/prune?filters={filters}") or {}
+                freed = (res.get("SpaceReclaimed") or 0) // 1048576
+                self.log(f"{name}: ungenutzte Images entfernt, {freed} MB frei")
+            except ApiError as err:
+                self.log(f"{name}: Aufräumen fehlgeschlagen: {err}")
+        with self.lock:
+            self.state["pruned"] = self.clock()
+
+    def run_checks(self):
+        result = {}
+        for item in self.opt.get("checks") or []:
+            result[item["name"]] = dict(check(item), type=item.get("type", "http"), target=item["target"])
+        with self.lock:
+            self.state["checks"] = result
+
+    # --- Zeitplan ------------------------------------------------------
+    def due(self, key, every):
+        with self.lock:
+            last = self.state.setdefault("timers", {}).get(key, 0)
+            if self.clock() - last >= every:
+                self.state["timers"][key] = self.clock()
+                return True
+        return False
+
+    def tick(self):
+        """Wird jede Minute aufgerufen."""
+        if not self.configured:
+            return
+        self.run_checks()
+        if self.due("watchdog", 300):
+            self.watchdog()
+        if self.due("metrics", self.opt.get("metrics_minutes", 10) * 60):
+            threading.Thread(target=self.collect_all, args=("metrics",), daemon=True).start()
+        now = self.now()
+        start = datetime.strptime(self.opt.get("night", "03:00"), "%H:%M").time()
+        in_night = start <= now.time() < (datetime.combine(now.date(), start) + timedelta(hours=2)).time()
+        today = now.strftime("%Y-%m-%d")
+        if in_night and self.state.get("night_done") != today:
+            if self.start("Nächtliche Wartung", self._nightly):
+                with self.lock:
+                    self.state["night_done"] = today
+            return
+        if self.due("scan", self.opt.get("scan_hours", 6) * 3600):
+            self.start("Prüfe Container und Systeme", self._cycle)
+
+    def _cycle(self):
+        self.scan_containers()
+        self.collect_all("collect")
+        if self.clock() - self.state.get("maintained", 0) >= WEEK:
+            self.check_maintenance()
+
+    def _nightly(self):
+        self._cycle()
+        self.night()
+        if self.now().weekday() == 6 and self.clock() - self.state.get("pruned", 0) > DAY:
+            self.prune()
+
+    def loop(self):
+        self.resume()
+        while True:
+            try:
+                self.tick()
+            except Exception as err:
+                self.log(f"Zeitplan-Fehler: {err}")
+            self.sleep(60)
+
+    # --- Zustand für API -------------------------------------------------
+    def snapshot(self):
+        with self.lock:
+            snap = copy.deepcopy(self.state)
+        snap.pop("timers", None)
+        snap["configured"] = self.configured
+        for name, h in snap["hosts"].items():
+            h["policy"] = self.policy(name)
+        snap["issues"] = self.issues(snap)
+        return snap
+
+    def issues(self, snap):
+        out = []
+
+        def add(key, level, text, host=None):
+            out.append({"key": key, "level": level, "text": text, "host": host})
+        for name, h in snap["hosts"].items():
+            if not h.get("online", True):
+                add(f"offline:{name}", "error", f"{name} ist nicht erreichbar", name)
+            sysinfo = h.get("system") or {}
+            pkgs = sysinfo.get("packages") or {}
+            if pkgs.get("restart_needed"):
+                add(f"restart:{name}", "warning", f"{name} braucht einen Neustart", name)
+            if pkgs.get("security"):
+                add(f"security:{name}", "warning", f"{name}: {pkgs['security']} Sicherheitsupdates offen", name)
+            m = sysinfo.get("metrics") or {}
+            for d in m.get("disks", []):
+                if d["pct"] >= 90:
+                    add(f"disk:{name}:{d['mount']}", "error", f"{name}: {d['mount']} zu {d['pct']:.0f} % voll", name)
+            for r in m.get("raid", []):
+                if not r["ok"]:
+                    add(f"raid:{name}:{r['device']}", "error", f"{name}: RAID {r['device']} beschädigt ({r['status']})", name)
+            th = m.get("throttle") or {}
+            if th.get("undervoltage"):
+                add(f"voltage:{name}", "error", f"{name}: Unterspannung erkannt", name)
+            if m.get("temp_c") and m["temp_c"] >= 80:
+                add(f"temp:{name}", "warning", f"{name}: {m['temp_c']:.0f} °C", name)
+            sup = h.get("os_support") or {}
+            if sup.get("days_left") is not None and sup["days_left"] < 180:
+                add(f"eol:{name}", "error" if sup["days_left"] < 0 else "warning",
+                    f"{name}: {sysinfo.get('os')} bekommt ab {sup['eol']} keine Sicherheitsupdates mehr", name)
+            last = (h.get("restarts") or {}).get("last") or {}
+            if last and not last.get("ok"):
+                add(f"restartfail:{name}", "error", f"{name}: letzter Neustart – {last['text']}", name)
+        for key, w in snap.get("watchdog", {}).items():
+            add(f"watchdog:{key}", "error", f"{w['name']} ({w['host']}) läuft nicht und startet nicht", w["host"])
+        for image, m in snap.get("maintenance", {}).items():
+            if m["level"] == "ungepflegt":
+                text = f"{image.removeprefix('docker.io/').removeprefix('library/')}: {m['reason']}"
+                if m.get("successor"):
+                    text += f". Alternative: {m['successor']}"
+                add(f"unmaintained:{image}", "warning", text)
+        for name, c in snap.get("checks", {}).items():
+            if not c["ok"]:
+                add(f"check:{name}", "error", f"{name} antwortet nicht ({c['detail']})")
+        return out

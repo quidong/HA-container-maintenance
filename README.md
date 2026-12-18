@@ -1,24 +1,45 @@
-# Container-Pflege für Home Assistant
+# Systempflege
 
-App-Repository mit einer App: [`container_pflege`](container_pflege/DOCS.md).
+Wartung für das Heimnetz, bestehend aus zwei Teilen:
 
-- zeigt verfügbare Updates für die Container aller in Portainer verbundenen Docker-Hosts
-- aktualisiert sie auf Knopfdruck, auch Portainer selbst und seine Agenten
-- prüft wöchentlich, ob die eingesetzten Images noch gepflegt werden, und meldet, wenn nicht
+- **Dienst** (`service/`): läuft als Docker-Container und verwaltet über Portainer alle Docker-Hosts.
+  - Container-Updates, auch für Portainer selbst und seine Agenten
+  - Betriebssystem-Updates (apt) mit Regel je Host: nur per Knopf, Sicherheitsupdates automatisch oder alles automatisch
+  - Neustart nach Kernel-Updates, je Host nur melden oder nachts automatisch, jeweils mit Nachkontrolle, ob Host und Container wieder laufen
+  - Watchdog für gestoppte Container, wöchentliches Aufräumen alter Images
+  - Pflege-Check: archivierte oder lange nicht aktualisierte Images, Ende der Sicherheitsupdates des Betriebssystems
+  - Kennzahlen je Host (CPU, RAM, Platten, Temperatur, RAID, Unterspannung beim Raspberry Pi) und Erreichbarkeit (HTTP, TCP, Ping)
+- **Home-Assistant-Integration** (folgt): zeigt alles als Geräte und Entitäten in Home Assistant.
 
-## Installation
+## Wie Betriebssystem-Updates ohne SSH funktionieren
 
-1. In Home Assistant im App-Store unter **Repositorys** diese Adresse eintragen: `https://github.com/quidong/HA-container-maintenance`
-2. „Container-Pflege“ installieren.
-3. Portainer-Adresse und API-Token eintragen, siehe [Dokumentation](container_pflege/DOCS.md).
+Auf dem Host startet ein kurzlebiger, privilegierter Container aus demselben Image. Er führt [`host-inner.sh`](service/systempflege/host-inner.sh) über `nsenter` im Host aus. Das Paket-Update selbst läuft als eigene systemd-Einheit auf dem Host, damit ein Docker-Update den Lauf nicht abbricht. Voraussetzung: Debian oder Ubuntu mit systemd.
+
+## Betrieb
+
+Siehe [`deploy/docker-compose.yml`](deploy/docker-compose.yml). Die API ist durch ein Token geschützt (`Authorization: Bearer …`).
+
+| Methode | Pfad | Zweck |
+|---|---|---|
+| GET | `/health` | Lebenszeichen, ohne Token |
+| GET | `/api/state` | gesamter Zustand inkl. Hinweise (`issues`) |
+| POST | `/api/scan` | Container und Systeme jetzt prüfen |
+| POST | `/api/containers/update` | `{"targets": [["host", "container"], …]}` |
+| POST | `/api/containers/restart` | `{"host": …, "name": …}` |
+| POST | `/api/os/update` | `{"host": …, "kind": "security" \| "all"}` |
+| POST | `/api/host/restart` | `{"host": …}` |
+| POST | `/api/host/policy` | `{"host": …, "os_updates": "manual" \| "security" \| "all", "restart": "notify" \| "auto"}` |
+| POST | `/api/maintenance`, `/api/prune` | Pflege-Check, Images aufräumen |
+
+Optionale `config.json` im Datenordner: `checks` (Liste aus `name`, `type` = `http`/`tcp`/`ping`, `target`), `exclude` (Containernamen), `night` (Beginn des Wartungsfensters, Standard `03:00`), `scan_hours`, `metrics_minutes`, `max_age_months`.
+
+Eigene Geräte: [Statusseite](docs/geraete-status.md).
 
 ## Tests
 
 ```bash
-container_pflege/run_tests.sh
+service/run_tests.sh
 ```
-
-Nur Python ist nötig. Die Tests laufen gegen ein nachgebautes Portainer.
 
 ## Lizenz
 

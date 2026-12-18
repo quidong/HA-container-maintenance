@@ -17,6 +17,8 @@ class FakePortainer:
         self.down_until = {}     # Host oder "portainer" -> Zeitpunkt
         self.backup = b"sicherung"
         self.updated = []
+        self.started = []
+        self.host_calls = []
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -43,15 +45,53 @@ class FakePortainer:
         self.server.server_close()
 
     def host(self, eid, name, **kw):
-        self.hosts[eid] = {"name": name, "containers": {}, "images": set(), "online": True, **kw}
+        self.hosts[eid] = {"name": name, "containers": {}, "images": set(), "online": True,
+                           "sys": {"boot": "boot-1", "kernel": "6.1.0-1-arm64", "modules": "6.1.0-1-arm64",
+                                   "upd": ["openssl 1", "bash 0"], "apt": None, "polls": 0, "down": 0,
+                                   "comes_back": True, "eol_version": "12"}, **kw}
 
-    def add(self, eid, name, image, digest=OLD, running=True, labels=None, source="", health=None):
+    def host_output(self, host, mode, arg):
+        s = host["sys"]
+        base = [f"os=Debian GNU/Linux {s['eol_version']}", "os_id=debian", f"os_version={s['eol_version']}",
+                f"kernel={s['kernel']}", f"boot_id={s['boot']}", "uptime=1000.5"]
+        metrics = ["cpus=4", "load=2.0 1.0 0.5", "mem=8000000 2000000", "disk=/ 1000000 950000",
+                   "disk=/mnt/raid 2000000 1000000", "temp=71500", "throttled=0x50005", "raid=md0 [U_]"]
+        if mode == "metrics":
+            return base + metrics
+        if mode == "collect":
+            return base + metrics + ["pkg=apt", "lists_time=1700000000", f"modules={s['modules']}"] + \
+                [f"upd={u}" for u in s["upd"]]
+        if mode == "apply":
+            todo = [u for u in s["upd"] if arg == "all" or u.endswith(" 1")]
+            if not todo:
+                return ["nothing=1"]
+            s["apt"] = {"kind": arg, "polls": s.get("apt_polls", 2), "rc": s.get("apt_fails", "0"), "time": time.time()}
+            return ["started=1"]
+        if mode == "status":
+            job = s["apt"]
+            if job is None:
+                return base
+            if job["polls"] > 0:
+                job["polls"] -= 1
+                return base + ["apt_running=1"]
+            if job["rc"] == "0":
+                s["upd"] = [u for u in s["upd"] if not (job["kind"] == "all" or u.endswith(" 1"))]
+                s["modules"] = s["modules"] + " 6.1.0-2-arm64"
+            return base + [f"apt_rc={job['rc']}", f"apt_time={int(job['time']) + 1}", "log=fertig"]
+        if mode == "restart":
+            s["pending_down"] = 4  # start, inspect, logs, delete – dann fährt der Host herunter
+            return base + ["started=1"]
+        return ["error=unbekannt"]
+
+    def add(self, eid, name, image, digest=OLD, running=True, labels=None, source="", health=None,
+            policy="unless-stopped", exit_code=1):
         state = {"Running": running, "Status": "running" if running else "exited"}
         if health:
             state["Health"] = {"Status": health}
         self.hosts[eid]["containers"][name] = {
             "Id": f"{name}-1", "Name": "/" + name, "Image": digest, "RestartCount": 0,
-            "Config": {"Image": image, "Labels": labels or {}}, "State": state, "source": source}
+            "Config": {"Image": image, "Labels": labels or {}}, "State": dict(state, ExitCode=exit_code),
+            "source": source, "policy": policy, "HostConfig": {"RestartPolicy": {"Name": policy}}}
 
     def answer(self, method, path, body, headers):
         self.calls.append((method, path))
@@ -67,14 +107,38 @@ class FakePortainer:
         match = re.fullmatch(r"/api/endpoints/(\d+)/docker(/.*)", url.path)
         eid = int(match.group(1))
         host = self.hosts[eid]
+        if host["sys"]["down"] > 0:
+            host["sys"]["down"] -= 1
+            if host["sys"]["down"] == 0 and host["sys"]["comes_back"]:
+                host["sys"].update(boot="boot-2", kernel="6.1.0-2-arm64")
+                for c in host["containers"].values():
+                    if c.get("policy") in ("always", "unless-stopped") and not c.get("stays_down"):
+                        c["State"] = {"Running": True, "Status": "running"}
+            elif host["sys"]["down"] == 0:
+                host["sys"]["down"] = 10**6
+            return 502, {"message": "Unable to connect to the agent"}
         if not host["online"] or time.time() < self.down_until.get(eid, 0):
             return 502, {"message": "Unable to connect to the agent"}
-        return self.docker(eid, host, method, unquote(match.group(2)), parse_qs(url.query), body)
+        rest = (method, unquote(match.group(2)), parse_qs(url.query), body)
+        if host["sys"].get("pending_down"):
+            host["sys"]["pending_down"] -= 1
+            if host["sys"]["pending_down"] == 0:
+                host["sys"]["down"] = 3
+        return self.docker(eid, host, *rest)
 
     def docker(self, eid, host, method, path, query, body):
         cs = host["containers"]
         if path == "/containers/json":
-            return 200, [{"Id": c["Id"]} for c in cs.values()]
+            return 200, [{"Id": c["Id"], "Names": [c["Name"]], "State": c["State"]["Status"]} for c in cs.values()]
+        if path == "/images/prune":
+            return 200, {"SpaceReclaimed": 5 * 1048576}
+        if path == "/containers/create" and body.get("Entrypoint"):
+            name = query["name"][0]
+            out = "\n".join(self.host_output(host, body["Cmd"][0], (body["Cmd"] + [""])[1])) + "\n"
+            self.host_calls.append((eid, body["Cmd"], body["HostConfig"]))
+            cs[name] = {"Id": name, "Name": "/" + name, "Image": NEW, "Config": {"Image": body["Image"], "Labels": {}},
+                        "State": {"Running": False, "Status": "created"}, "log": out, "helper": True}
+            return 201, {"Id": name}
         if path == "/containers/create":
             cs[query["name"][0]] = {"Id": "h1", "Name": "/" + query["name"][0], "Image": NEW, "Cmd": body["Cmd"],
                                     "Config": {"Image": body["Image"], "Labels": {}}, "Host": body["HostConfig"],
@@ -90,6 +154,8 @@ class FakePortainer:
                 src = next((c.get("source") for c in cs.values() if c["Image"] == ref and c.get("source")), "")
                 return 200, {"Created": "2026-01-02T00:00:00Z", "RepoDigests": [f"x@{ref}"],
                              "Config": {"Labels": {"org.opencontainers.image.source": src}}}
+            if ref.startswith("ghcr.io/test/systempflege"):
+                return 200, {}
             return (200, {}) if ref in host["images"] else (404, {"message": "No such image"})
         m = re.fullmatch(r"/distribution/(.+)/json", path)
         if m:
@@ -97,7 +163,7 @@ class FakePortainer:
             if isinstance(digest, tuple):
                 return digest
             return (200, {"Descriptor": {"digest": digest}}) if digest else (403, {"message": "denied"})
-        m = re.fullmatch(r"/containers/([^/]+)(/json|/start|/logs)?", path)
+        m = re.fullmatch(r"/containers/([^/]+)(/json|/start|/logs|/restart)?", path)
         key = next((n for n, c in cs.items() if m.group(1) in (n, c["Id"])), None)
         if key is None:
             return 404, {"message": f"No such container: {m.group(1)}"}
@@ -109,6 +175,15 @@ class FakePortainer:
         if m.group(2) == "/logs":
             text = cs[key].get("log", "level=info msg=ok\n").encode()
             return 200, b"\x01\0\0\0" + len(text).to_bytes(4, "big") + text
+        if m.group(2) == "/restart" or (m.group(2) == "/start" and not cs[key].get("Cmd") and not cs[key].get("helper")):
+            if cs[key].get("stays_down"):
+                return 500, {"message": "exec failed"}
+            cs[key]["State"] = {"Running": True, "Status": "running"}
+            self.started.append(key)
+            return 204, b""
+        if cs[key].get("helper"):
+            cs[key]["State"] = {"Running": False, "Status": "exited"}
+            return 204, b""
         self.run_helper(eid, cs, cs[key])
         return 204, b""
 
