@@ -5,7 +5,6 @@ from .images import kind, parse
 from .portainer import ApiError
 
 HELPER = "systempflege-helfer"
-HOST_HELPER = "systempflege-host"
 DOCKER_TYPES = (1, 2, 4)  # lokal, Agent, Edge-Agent
 OPT_OUT = "com.centurylinklabs.watchtower.enable"
 
@@ -38,7 +37,7 @@ class Scanner:
                     if err.status == 404:
                         continue  # inzwischen entfernt
                     raise
-                if c["name"] != HELPER and not c["name"].startswith(HOST_HELPER):
+                if c["name"] != HELPER:
                     host["containers"].append(c)
         except ApiError as err:
             host.update(online=False, error=str(err), containers=[])

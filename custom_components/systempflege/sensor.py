@@ -4,7 +4,8 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
 from homeassistant.util import dt as dt_util
 
-from .entity import HostEntity, ServiceEntity, slug
+from .const import pending_update
+from .entity import HostEntity, ServiceEntity, VmEntity, slug
 from .platform import setup_dynamic
 
 
@@ -17,7 +18,9 @@ async def async_setup_entry(hass, entry, async_add_entities):
             out.append(Disk(c, name, d["mount"]))
         return out
     setup_dynamic(entry, async_add_entities,
-                  lambda: [Issues(c), Status(c), Updates(c), LastScan(c)], host)
+                  lambda: [Issues(c), Status(c), Updates(c), LastScan(c)], host,
+                  vm=lambda host, v: [VmValue(c, host, v, k) for k in VmValue.KEYS],
+                  storage=lambda host, st: [Storage(c, host, st["name"])])
 
 
 class Issues(ServiceEntity, SensorEntity):
@@ -67,7 +70,7 @@ class Updates(ServiceEntity, SensorEntity):
     @property
     def native_value(self):
         return sum(1 for h in self.coordinator.data.get("hosts", {}).values()
-                   for x in h.get("containers", []) if x["status"] == "update")
+                   for x in h.get("containers", []) if pending_update(x))
 
 
 class LastScan(ServiceEntity, SensorEntity):
@@ -129,7 +132,7 @@ class HostValue(HostEntity, SensorEntity):
                 eol = (self.data.get("os_support") or {}).get("eol")
                 return dt_util.parse_date(eol) if eol else None
             case "container_updates":
-                return sum(1 for x in self.data.get("containers", []) if x["status"] == "update")
+                return sum(1 for x in self.data.get("containers", []) if pending_update(x))
             case "neustarts_ok":
                 return (self.data.get("restarts") or {}).get("ok", 0)
 
@@ -170,3 +173,57 @@ class Disk(HostEntity, SensorEntity):
     def extra_state_attributes(self):
         d = self._disk()
         return {"groesse_gb": d["size_gb"]} if d else None
+
+
+class VmValue(VmEntity, SensorEntity):
+    KEYS = ("cpu", "ram", "laufzeit")
+
+    def __init__(self, c, host, vm, key):
+        super().__init__(c, host, vm, key)
+        self.key = key
+        if key in ("cpu", "ram"):
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+        else:
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self):
+        v = self.vm
+        match self.key:
+            case "cpu":
+                return v.get("cpu_pct")
+            case "ram":
+                return v.get("mem_pct")
+            case "laufzeit":
+                host = (self.coordinator.data or {}).get("hosts", {}).get(self.host) or {}
+                if not v.get("uptime_s") or not host.get("pve_time"):
+                    return None
+                start = datetime.fromtimestamp(host["pve_time"], timezone.utc) - timedelta(seconds=v["uptime_s"])
+                return start.replace(second=0, microsecond=0)
+
+
+class Storage(HostEntity, SensorEntity):
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:database"
+
+    def __init__(self, c, host, name):
+        super().__init__(c, host, f"speicher_{slug(name)}")
+        self.storage = name
+        self._attr_translation_key = "speicher"
+        self._attr_translation_placeholders = {"name": name}
+
+    def _st(self):
+        return next((s for s in self.data.get("storage", []) if s["name"] == self.storage), None)
+
+    @property
+    def native_value(self):
+        st = self._st()
+        return st["pct"] if st else None
+
+    @property
+    def extra_state_attributes(self):
+        st = self._st()
+        return {"groesse_gb": st["size_gb"], "status": st["status"]} if st else None

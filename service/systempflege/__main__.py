@@ -21,7 +21,7 @@ cfg_file = Path(data) / "config.json"
 options = json.loads(cfg_file.read_text()) if cfg_file.exists() else {}
 # Geheimnisse kommen aus der Umgebung, nicht aus der Datei
 for key, env in (("portainer_url", "PORTAINER_URL"), ("portainer_token", "PORTAINER_TOKEN"),
-                 ("github_token", "GITHUB_TOKEN"), ("helper_image", "HELPER_IMAGE")):
+                 ("github_token", "GITHUB_TOKEN"), ("proxmox_token", "PROXMOX_TOKEN")):
     if os.environ.get(env):
         options[key] = os.environ[env]
 options.setdefault("verify_ssl", os.environ.get("VERIFY_SSL", "true").lower() != "false")

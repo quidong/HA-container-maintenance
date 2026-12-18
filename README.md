@@ -19,7 +19,7 @@ In HACS dieses Repository als benutzerdefiniertes Repository (Typ Integration) h
 
 Für Updates, Neustarts und Kennzahlen ruft der Dienst auf jedem Host das Skript [`host-inner.sh`](service/systempflege/host/host-inner.sh) auf. Das Paket-Update selbst läuft als eigene systemd-Einheit, damit ein Docker-Update den Lauf nicht abbricht. Erneuert ein Update containerd oder Docker, startet das Skript beide danach neu. Voraussetzung: Debian, Ubuntu, Raspberry Pi OS oder Proxmox VE mit systemd.
 
-**SSH (empfohlen).** Auf dem Host gibt es einen Benutzer `systempflege`. Sein Schlüssel darf nur [`entry.sh`](service/systempflege/host/entry.sh) ausführen (`restrict,command=…`, optional nur von der Adresse des Dienstes). Per sudo darf er nur `host-inner.sh` und `update-script.sh` starten. Docker ist dafür nicht nötig, so lassen sich auch Hosts ohne Portainer anbinden. Neue Versionen des Skripts spielt der Dienst selbst ein.
+**Zugang per SSH.** Auf dem Host gibt es einen Benutzer `systempflege`. Sein Schlüssel darf nur [`entry.sh`](service/systempflege/host/entry.sh) ausführen (`restrict,command=…`, optional nur von der Adresse des Dienstes). Per sudo darf er nur `host-inner.sh` und `update-script.sh` starten. Docker ist dafür nicht nötig, so lassen sich auch Hosts ohne Portainer anbinden. Neue Versionen des Skripts spielt der Dienst selbst ein.
 
 1. Öffentlichen Schlüssel des Dienstes holen: `curl -H "Authorization: Bearer $API_TOKEN" http://<dienst>:8100/api/ssh-key`
 2. Auf dem Host einrichten:
@@ -33,7 +33,20 @@ Für Updates, Neustarts und Kennzahlen ruft der Dienst auf jedem Host das Skript
    "hosts": {"server": {"ssh": "<adresse>"}, "kalender": {"ssh": "<adresse>"}}
    ```
 
-**Helfer-Container (ohne Einrichtung).** Hosts ohne SSH-Eintrag erreicht der Dienst wie bisher über einen kurzlebigen, privilegierten Container, der `host-inner.sh` per `nsenter` im Host ausführt. Das setzt ein funktionierendes Docker und den Portainer-Agent voraus.
+Hosts ohne SSH-Eintrag zeigt der Dienst nur mit ihren Containern an. Betriebssystem-Updates, Kennzahlen und Neustarts gibt es dort nicht. Einen privilegierten Container, der in den Host greift, setzt der Dienst bewusst nicht ein.
+
+## Proxmox VE (VMs und Speicher)
+
+Optional liest der Dienst über die Proxmox-API alle VMs und LXC-Container sowie die Speicher eines Proxmox-Hosts, nur lesend. In HA wird jede VM ein eigenes Gerät unter dem Host, mit „läuft“, CPU, RAM und Startzeit. Läuft eine VM mit Autostart nicht, meldet der Dienst eine Störung; ein Speicher ab 90 % Belegung ebenso.
+
+1. Token mit reinen Leserechten anlegen (Proxmox-Shell):
+   ```
+   pveum user add systempflege@pve --comment "Systempflege, nur lesen"
+   pveum acl modify / --users systempflege@pve --roles PVEAuditor
+   pveum user token add systempflege@pve ha --privsep 0
+   ```
+2. In die Geheimnisdatei des Dienstes: `PROXMOX_TOKEN=systempflege@pve!ha=<secret>`
+3. In `/data/config.json`: `"proxmox": {"host": "<Name des Hosts>"}`. Die Adresse kommt aus dessen SSH-Eintrag (`https://<adresse>:8006`), alternativ `"url"` angeben. Das Zertifikat wird nicht geprüft (Proxmox signiert selbst), mit `"verify_ssl": true` schon.
 
 ## Betrieb
 

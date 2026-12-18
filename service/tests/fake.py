@@ -18,7 +18,7 @@ class FakePortainer:
         self.backup = b"sicherung"
         self.updated = []
         self.started = []
-        self.host_calls = []
+        self.host_calls = []     # (Endpoint-Id, Befehl) aller Zugriffe auf das Betriebssystem
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -79,7 +79,7 @@ class FakePortainer:
                 s["modules"] = s["modules"] + " 6.1.0-2-arm64"
             return base + [f"apt_rc={job['rc']}", f"apt_time={int(job['time']) + 1}", "log=fertig"]
         if mode == "restart":
-            s["pending_down"] = 4  # start, inspect, logs, delete – dann fährt der Host herunter
+            s["down"] = 3  # der Host fährt herunter: die nächsten drei Anfragen scheitern
             return base + ["started=1"]
         return ["error=unbekannt"]
 
@@ -92,6 +92,24 @@ class FakePortainer:
             "Id": f"{name}-1", "Name": "/" + name, "Image": digest, "RestartCount": 0,
             "Config": {"Image": image, "Labels": labels or {}}, "State": dict(state, ExitCode=exit_code),
             "source": source, "policy": policy, "HostConfig": {"RestartPolicy": {"Name": policy}}}
+
+    def is_down(self, host):
+        """Host fährt gerade neu: jede Anfrage zählt einen Schritt herunter, danach ist er (meist) zurück."""
+        s = host["sys"]
+        if s["down"] <= 0:
+            return False
+        s["down"] -= 1
+        if s["down"] == 0 and s["comes_back"]:
+            s.update(boot="boot-2", kernel="6.1.0-2-arm64")
+            for c in host["containers"].values():
+                if c.get("policy") in ("always", "unless-stopped") and not c.get("stays_down"):
+                    c["State"] = {"Running": True, "Status": "running"}
+                else:
+                    # Ohne Neustart-Regel bleibt ein Container nach dem Hochfahren aus
+                    c["State"] = {"Running": False, "Status": "exited", "ExitCode": 0}
+        elif s["down"] == 0:
+            s["down"] = 10**6
+        return True
 
     def answer(self, method, path, body, headers):
         self.calls.append((method, path))
@@ -107,26 +125,11 @@ class FakePortainer:
         match = re.fullmatch(r"/api/endpoints/(\d+)/docker(/.*)", url.path)
         eid = int(match.group(1))
         host = self.hosts[eid]
-        if host["sys"]["down"] > 0:
-            host["sys"]["down"] -= 1
-            if host["sys"]["down"] == 0 and host["sys"]["comes_back"]:
-                host["sys"].update(boot="boot-2", kernel="6.1.0-2-arm64")
-                for c in host["containers"].values():
-                    if c.get("policy") in ("always", "unless-stopped") and not c.get("stays_down"):
-                        c["State"] = {"Running": True, "Status": "running"}
-                    elif not c.get("helper"):
-                        # Ohne Neustart-Regel bleibt ein Container nach dem Hochfahren aus
-                        c["State"] = {"Running": False, "Status": "exited", "ExitCode": 0}
-            elif host["sys"]["down"] == 0:
-                host["sys"]["down"] = 10**6
+        if self.is_down(host):
             return 502, {"message": "Unable to connect to the agent"}
         if not host["online"] or time.time() < self.down_until.get(eid, 0):
             return 502, {"message": "Unable to connect to the agent"}
         rest = (method, unquote(match.group(2)), parse_qs(url.query), body)
-        if host["sys"].get("pending_down"):
-            host["sys"]["pending_down"] -= 1
-            if host["sys"]["pending_down"] == 0:
-                host["sys"]["down"] = 3
         return self.docker(eid, host, *rest)
 
     def docker(self, eid, host, method, path, query, body):
@@ -135,13 +138,6 @@ class FakePortainer:
             return 200, [{"Id": c["Id"], "Names": [c["Name"]], "State": c["State"]["Status"]} for c in cs.values()]
         if path == "/images/prune":
             return 200, {"SpaceReclaimed": 5 * 1048576}
-        if path == "/containers/create" and body.get("Entrypoint"):
-            name = query["name"][0]
-            out = "\n".join(self.host_output(host, body["Cmd"][0], (body["Cmd"] + [""])[1])) + "\n"
-            self.host_calls.append((eid, body["Cmd"], body["HostConfig"]))
-            cs[name] = {"Id": name, "Name": "/" + name, "Image": NEW, "Config": {"Image": body["Image"], "Labels": {}},
-                        "State": {"Running": False, "Status": "created"}, "log": out, "helper": True}
-            return 201, {"Id": name}
         if path == "/containers/create":
             cs[query["name"][0]] = {"Id": "h1", "Name": "/" + query["name"][0], "Image": NEW, "Cmd": body["Cmd"],
                                     "Config": {"Image": body["Image"], "Labels": {}}, "Host": body["HostConfig"],
@@ -157,8 +153,6 @@ class FakePortainer:
                 src = next((c.get("source") for c in cs.values() if c["Image"] == ref and c.get("source")), "")
                 return 200, {"Created": "2026-01-02T00:00:00Z", "RepoDigests": [f"x@{ref}"],
                              "Config": {"Labels": {"org.opencontainers.image.source": src}}}
-            if ref.startswith("ghcr.io/test/systempflege"):
-                return 200, {}
             return (200, {}) if ref in host["images"] else (404, {"message": "No such image"})
         m = re.fullmatch(r"/distribution/(.+)/json", path)
         if m:
@@ -178,14 +172,11 @@ class FakePortainer:
         if m.group(2) == "/logs":
             text = cs[key].get("log", "level=info msg=ok\n").encode()
             return 200, b"\x01\0\0\0" + len(text).to_bytes(4, "big") + text
-        if m.group(2) == "/restart" or (m.group(2) == "/start" and not cs[key].get("Cmd") and not cs[key].get("helper")):
+        if m.group(2) == "/restart" or (m.group(2) == "/start" and not cs[key].get("Cmd")):
             if cs[key].get("stays_down"):
                 return 500, {"message": "exec failed"}
             cs[key]["State"] = {"Running": True, "Status": "running"}
             self.started.append(key)
-            return 204, b""
-        if cs[key].get("helper"):
-            cs[key]["State"] = {"Running": False, "Status": "exited"}
             return 204, b""
         self.run_helper(eid, cs, cs[key])
         return 204, b""
@@ -208,3 +199,23 @@ class FakePortainer:
             self.down_until[eid] = time.time() + 0.3
         if name == "portainer":
             self.down_until["portainer"] = time.time() + 0.3
+
+
+class FakeHostSsh:
+    """SSH-Zugang zu den Hosts des FakePortainer: dieselben Hosts, Container und Neustarts."""
+
+    def __init__(self, fake, addresses):
+        self.f, self.addresses, self.installs = fake, addresses, []
+
+    def install_script(self, address, timeout=60):
+        self.installs.append(address)
+        return True
+
+    def run(self, address, mode, arg="", timeout=300):
+        from systempflege.hostinfo import HostError, parse
+        eid = self.addresses[address]
+        host = self.f.hosts[eid]
+        self.f.host_calls.append((eid, [mode] + ([arg] if arg else [])))
+        if self.f.is_down(host) or not host["online"]:
+            raise HostError("SSH: Connection refused")
+        return parse("\n".join(self.f.host_output(host, mode, arg)))

@@ -18,7 +18,7 @@ from systempflege.images import kind, parse as parse_image
 from systempflege.maintenance import Checker, LookupFailed, os_support, rate
 from systempflege.server import make_server
 
-from .fake import NEW, FakePortainer
+from .fake import NEW, FakeHostSsh, FakePortainer
 
 NOW = datetime(2026, 12, 18, tzinfo=timezone.utc)
 TOKEN = "t" * 32
@@ -122,7 +122,8 @@ class ServiceTest(unittest.TestCase):
 
     def make(self, **opt):
         options = {"portainer_url": self.f.url, "portainer_token": "geheim",
-                   "helper_image": "ghcr.io/test/systempflege:1", **opt}
+                   "hosts": {"pi": {"ssh": "pi.lan"}, "vm": {"ssh": "vm.lan"}},
+                   "ssh_runner": FakeHostSsh(self.f, {"pi.lan": 3, "vm.lan": 5}), **opt}
         return Core(options, self.tmp.name, sleep=self.ft.sleep, clock=self.ft.time)
 
     def logs(self):
@@ -137,14 +138,11 @@ class ServiceTest(unittest.TestCase):
         pi = self.core.state["hosts"]["pi"]
         self.assertEqual({c["name"]: c["status"] for c in pi["containers"]}["portainer"], "update")
         self.assertEqual(pi["system"]["packages"]["security"], 1)
-        modes = [cmd for _, cmd, _ in self.f.host_calls]
+        modes = [cmd for _, cmd in self.f.host_calls]
         self.assertIn(["collect", "refresh"], modes, "Paketlisten beim ersten Mal auffrischen")
-        hc = self.f.host_calls[0][2]
-        self.assertEqual((hc["Privileged"], hc["PidMode"], hc["NetworkMode"]), (True, "host", "none"))
+        self.assertEqual(pi["access"], "ssh")
         for host in self.f.hosts.values():
-            self.assertFalse([n for n in host["containers"] if n.startswith("systempflege-host")], "Helfer aufgeräumt")
-        names = {p.split("name=")[1] for m, p in self.f.calls if "/containers/create?name=systempflege-host" in p}
-        self.assertEqual(len(names), 1, "immer derselbe Helfername")
+            self.assertFalse([n for n in host["containers"] if n.startswith("systempflege-host")], "kein Helfer-Container")
         self.core.collect_all("collect")
         self.assertEqual(self.f.host_calls[-1][1], ["collect"], "innerhalb von 20 h nicht erneut auffrischen")
 
@@ -243,7 +241,7 @@ class ServiceTest(unittest.TestCase):
         self.core.set_policy("pi", os_updates="security", restart="auto")
         self.core.set_policy("vm", os_updates="manual")
         self.core.night()
-        modes = [(eid, cmd[0]) for eid, cmd, _ in self.f.host_calls]
+        modes = [(eid, cmd[0]) for eid, cmd in self.f.host_calls]
         self.assertIn((3, "apply"), modes)
         self.assertNotIn((5, "apply"), modes)
         self.assertIn((3, "restart"), modes)

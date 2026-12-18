@@ -1,10 +1,6 @@
-"""Betriebssystem, Pakete und Kennzahlen eines Hosts über einen Helfer-Container."""
+"""Betriebssystem, Pakete und Kennzahlen eines Hosts: Ausgabe von host-inner.sh auswerten."""
 import re
-import threading
-import time
 
-from .portainer import ApiError
-from .scan import HOST_HELPER
 
 # Bits von vcgencmd get_throttled (Raspberry Pi)
 THROTTLE_NOW = {0: "Unterspannung", 1: "Takt begrenzt", 2: "gedrosselt", 3: "Temperaturgrenze"}
@@ -93,63 +89,3 @@ def summarize(info):
         host["job"] = {"running": "apt_running" in info, "rc": info.get("apt_rc"),
                        "time": int(info.get("apt_time") or 0), "log": info.get("log", [])}
     return host
-
-
-class HostHelper:
-    """Startet einen kurzlebigen, privilegierten Container auf dem Host und liest seine Ausgabe."""
-
-    def __init__(self, portainer, image, sleep=time.sleep, clock=time.monotonic):
-        self.p = portainer
-        self.image = image
-        self.sleep = sleep
-        self.clock = clock
-        self.locks = {}
-        self.guard = threading.Lock()
-
-    def run(self, ep, mode, arg="", timeout=300):
-        # Fester Name: Werkzeuge, die Container zählen (z. B. Portainer in HA), sehen keine neuen Einträge
-        with self.guard:
-            lock = self.locks.setdefault(ep, threading.Lock())
-        with lock:
-            return self._run(ep, mode, arg, timeout)
-
-    def _run(self, ep, mode, arg, timeout):
-        name = HOST_HELPER
-        try:
-            self.p.docker(ep, "DELETE", f"/containers/{name}?force=1")
-        except ApiError:
-            pass
-        try:
-            self._ensure_image(ep)
-            self.p.docker(ep, "POST", f"/containers/create?name={name}", {
-                "Image": self.image, "Entrypoint": ["sh", "/opt/systempflege/host.sh"],
-                "Cmd": [mode] + ([arg] if arg else []),
-                "Labels": {"com.centurylinklabs.watchtower.enable": "false"},
-                "HostConfig": {"Privileged": True, "PidMode": "host", "NetworkMode": "none"},
-            })
-        except ApiError as err:
-            raise HostError(str(err)) from None
-        try:
-            self.p.docker(ep, "POST", f"/containers/{name}/start")
-            end = self.clock() + timeout
-            while self.clock() < end:
-                if self.p.inspect(ep, name)["State"].get("Status") == "exited":
-                    return parse(self.p.logs(ep, name, tail=2000))
-                self.sleep(2)
-            raise HostError("Zeit überschritten")
-        except ApiError as err:
-            raise HostError(str(err)) from None
-        finally:
-            try:
-                self.p.docker(ep, "DELETE", f"/containers/{name}?force=1")
-            except ApiError:
-                pass
-
-    def _ensure_image(self, ep):
-        try:
-            self.p.image(ep, self.image)
-        except ApiError as err:
-            if err.status != 404:
-                raise
-            repo, _, tag = self.image.rpartition(":")
-            self.p.pull(ep, repo, tag)

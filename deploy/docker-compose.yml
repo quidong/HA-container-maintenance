@@ -1,6 +1,6 @@
 # Portainer-Stack aus dem Git-Repo (Compose-Pfad: deploy/docker-compose.yml).
 # Geheimnisse und Hausdaten liegen nur auf dem Host, nie im Repo:
-#   /opt/systempflege/secrets.env   PORTAINER_URL, PORTAINER_TOKEN, API_TOKEN, VERIFY_SSL (nur root lesbar)
+#   /opt/systempflege/secrets.env   PORTAINER_URL, PORTAINER_TOKEN, API_TOKEN, VERIFY_SSL, PROXMOX_TOKEN (nur root lesbar)
 #   /opt/systempflege/data/         Zustand und optionale config.json (Prüfziele, Ausnahmen)
 services:
   systempflege:
@@ -9,7 +9,6 @@ services:
     restart: unless-stopped
     environment:
       TZ: Europe/Berlin
-      HELPER_IMAGE: ghcr.io/quidong/systempflege:latest
     ports:
       - "${BIND_IP:-127.0.0.1}:8100:8100"
     volumes:

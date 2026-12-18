@@ -70,6 +70,29 @@ class ContainerEntity(CoordinatorEntity[Coordinator]):
         return super().available and bool(self.container)
 
 
+class VmEntity(CoordinatorEntity[Coordinator]):
+    """Eine VM oder ein LXC-Container auf einem Proxmox-Host (Daten aus der Proxmox-API)."""
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: Coordinator, host: str, vm: dict, key: str) -> None:
+        super().__init__(coordinator)
+        self.host, self.vmid = host, vm["vmid"]
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{slug(host)}_vm{self.vmid}_{key}"
+        self._attr_translation_key = key
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, f"vm_{slug(host)}_{self.vmid}")}, name=vm["name"],
+                                            manufacturer="Proxmox VE", model="LXC" if vm["type"] == "lxc" else "VM",
+                                            via_device=(DOMAIN, f"host_{slug(host)}"))
+
+    @property
+    def vm(self) -> dict:
+        host = (self.coordinator.data or {}).get("hosts", {}).get(self.host) or {}
+        return next((v for v in host.get("vms", []) if v["vmid"] == self.vmid), {})
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self.vm)
+
+
 def new_items(coordinator: Coordinator, known: set, make) -> list:
     """Erzeugt Entitäten für Hosts/Container, die neu im Zustand auftauchen."""
     out = []

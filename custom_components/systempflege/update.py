@@ -1,5 +1,6 @@
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
 
+from .const import pending_update
 from .entity import ContainerEntity
 from .platform import setup_dynamic
 
@@ -24,7 +25,8 @@ class ContainerUpdate(ContainerEntity, UpdateEntity):
     @property
     def latest_version(self):
         x = self.container
-        if x.get("status") == "update":
+        # Ausgenommene Container nicht als Update anbieten (sonst stehen sie in Einstellungen → Updates)
+        if pending_update(x):
             return "neues Image"
         return self.installed_version
 
@@ -38,6 +40,8 @@ class ContainerUpdate(ContainerEntity, UpdateEntity):
         x = self.container
         notes = {"eigen": "Eigenes oder privates Image, Updates nicht prüfbar.", "fixiert": "Feste Version (Digest).",
                  "fehler": f"Nicht prüfbar: {x.get('note', '')}"}
+        if x.get("excluded") and x.get("status") == "update":
+            return "Neues Image vorhanden, der Container ist aber von automatischen Updates ausgenommen."
         return notes.get(x.get("status"))
 
     @property

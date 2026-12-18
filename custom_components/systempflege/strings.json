@@ -77,6 +77,9 @@
       },
       "platte": {
         "name": "Usage {mount}"
+      },
+      "speicher": {
+        "name": "Storage {name}"
       }
     },
     "binary_sensor": {
@@ -99,6 +102,9 @@
         "name": "RAID"
       },
       "laeuft": {
+        "name": "Running"
+      },
+      "vm_laeuft": {
         "name": "Running"
       }
     },

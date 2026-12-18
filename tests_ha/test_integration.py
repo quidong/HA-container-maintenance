@@ -6,7 +6,7 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_TOKEN, CONF_URL
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 from homeassistant.util import dt as dt_util
 from datetime import timedelta
@@ -145,3 +145,96 @@ async def test_host_without_portainer(hass: HomeAssistant, aioclient_mock):
     assert hass.states.get(eid(hass, "button", "_kalender_host_neustarten")) is not None
     assert not [e for e in er.async_get(hass).entities.values()
                 if e.platform == DOMAIN and e.domain == "update" and "_kalender_" in e.unique_id]
+
+
+async def test_excluded_container_is_no_update(hass: HomeAssistant, aioclient_mock):
+    """Ein ausgenommener Container mit neuem Image erscheint nicht unter den Updates."""
+    state = copy.deepcopy(STATE)
+    state["hosts"]["pi"]["containers"][0]["excluded"] = True
+    await setup(hass, aioclient_mock, state)
+    upd = hass.states.get(eid(hass, "update", "_pi_web_image"))
+    assert upd.state == "off"
+    assert "ausgenommen" in upd.attributes["release_summary"]
+    assert hass.states.get("sensor.systempflege_container_updates").state == "0"
+    assert hass.states.get(eid(hass, "sensor", "_pi_container_updates")).state == "0"
+
+
+async def test_removed_container_is_cleaned_up(hass: HomeAssistant, aioclient_mock):
+    """Gelöschte Container verschwinden samt Gerät, solange der Host erreichbar ist; kommen sie zurück, wieder da."""
+    await setup(hass, aioclient_mock)
+    devices = dr.async_get(hass)
+    web = eid(hass, "update", "_pi_web_image")
+    assert devices.async_get_device(identifiers={(DOMAIN, "c_pi_web")})
+
+    # Host offline: nichts löschen, auch wenn die Liste leer ist
+    offline = copy.deepcopy(STATE)
+    offline["hosts"]["pi"].update(online=False, containers=[])
+    mock_api(aioclient_mock, offline)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
+    await hass.async_block_till_done()
+    assert devices.async_get_device(identifiers={(DOMAIN, "c_pi_web")})
+
+    # Host erreichbar, web fehlt: Gerät und Entitäten weg, db bleibt
+    gone = copy.deepcopy(STATE)
+    gone["hosts"]["pi"]["containers"] = [c for c in gone["hosts"]["pi"]["containers"] if c["name"] != "web"]
+    mock_api(aioclient_mock, gone)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=120))
+    await hass.async_block_till_done()
+    assert devices.async_get_device(identifiers={(DOMAIN, "c_pi_web")}) is None
+    assert er.async_get(hass).async_get(web) is None
+    assert devices.async_get_device(identifiers={(DOMAIN, "c_pi_db")})
+
+    # Container kommt zurück: wieder angelegt
+    mock_api(aioclient_mock)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=180))
+    await hass.async_block_till_done()
+    assert hass.states.get(eid(hass, "update", "_pi_web_image")) is not None
+
+
+def proxmox_state():
+    state = copy.deepcopy(STATE)
+    state["hosts"]["pve"] = {
+        "name": "pve", "online": True, "access": "ssh", "system_time": 1797588316, "pve_time": 1797588316,
+        "system": {"os": "Debian GNU/Linux 13", "metrics": {"cpu_pct": 5.0}, "packages": {"count": 0}},
+        "vms": [{"vmid": 100, "name": "homeassistant", "type": "qemu", "status": "running", "running": True,
+                 "cpu_pct": 12.5, "mem_pct": 75.0, "mem_gb": 4.0, "disk_gb": 32.0, "cpus": 2, "uptime_s": 7200,
+                 "onboot": True},
+                {"vmid": 101, "name": "n8n", "type": "qemu", "status": "stopped", "running": False,
+                 "cpu_pct": None, "mem_pct": None, "mem_gb": 4.0, "disk_gb": 20.0, "cpus": 2, "uptime_s": None,
+                 "onboot": True}],
+        "storage": [{"name": "local-lvm", "status": "available", "size_gb": 100.0, "pct": 92.0}],
+    }
+    return state
+
+
+async def test_proxmox_vms(hass: HomeAssistant, aioclient_mock):
+    """VMs werden eigene Geräte unter dem Proxmox-Host, Speicher ein Sensor am Host; gelöschte VMs verschwinden."""
+    await setup(hass, aioclient_mock, proxmox_state())
+    devices = dr.async_get(hass)
+    vm = devices.async_get_device(identifiers={(DOMAIN, "vm_pve_100")})
+    host = devices.async_get_device(identifiers={(DOMAIN, "host_pve")})
+    assert vm.name == "homeassistant" and vm.model == "VM" and vm.via_device_id == host.id
+    running = hass.states.get(eid(hass, "binary_sensor", "_pve_vm100_vm_laeuft"))
+    assert running.state == "on" and running.attributes["autostart"] is True
+    assert hass.states.get(eid(hass, "binary_sensor", "_pve_vm101_vm_laeuft")).state == "off"
+    assert hass.states.get(eid(hass, "sensor", "_pve_vm100_cpu")).state == "12.5"
+    assert hass.states.get(eid(hass, "sensor", "_pve_vm100_ram")).state == "75.0"
+    assert hass.states.get(eid(hass, "sensor", "_pve_vm101_cpu")).state == "unknown"
+    assert hass.states.get(eid(hass, "sensor", "_pve_speicher_local_lvm")).state == "92.0"
+
+    # API-Fehler: nichts löschen
+    broken = proxmox_state()
+    broken["hosts"]["pve"].update(vms=[], pve_error="Proxmox HTTP 401")
+    mock_api(aioclient_mock, broken)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
+    await hass.async_block_till_done()
+    assert devices.async_get_device(identifiers={(DOMAIN, "vm_pve_101")})
+
+    # VM gelöscht: Gerät weg
+    gone = proxmox_state()
+    gone["hosts"]["pve"]["vms"] = gone["hosts"]["pve"]["vms"][:1]
+    mock_api(aioclient_mock, gone)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=120))
+    await hass.async_block_till_done()
+    assert devices.async_get_device(identifiers={(DOMAIN, "vm_pve_101")}) is None
+    assert devices.async_get_device(identifiers={(DOMAIN, "vm_pve_100")})

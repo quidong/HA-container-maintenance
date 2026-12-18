@@ -1,7 +1,7 @@
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.const import EntityCategory
 
-from .entity import ContainerEntity, HostEntity, ServiceEntity, slug
+from .entity import ContainerEntity, HostEntity, ServiceEntity, VmEntity, slug
 from .platform import setup_dynamic
 
 
@@ -19,7 +19,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
         if m.get("raid"):
             out.append(Raid(c, name))
         return out
-    setup_dynamic(entry, async_add_entities, service, host, lambda host, x: [Running(c, host, x["name"])])
+    setup_dynamic(entry, async_add_entities, service, host, lambda host, x: [Running(c, host, x["name"])],
+                  vm=lambda host, v: [VmRunning(c, host, v)])
 
 
 class Problem(ServiceEntity, BinarySensorEntity):
@@ -138,3 +139,20 @@ class Running(ContainerEntity, BinarySensorEntity):
     def extra_state_attributes(self):
         x = self.container
         return {"zustand": x.get("state"), "health": x.get("health"), "stack": x.get("stack"), "image": x.get("image")}
+
+
+class VmRunning(VmEntity, BinarySensorEntity):
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+
+    def __init__(self, c, host, vm):
+        super().__init__(c, host, vm, "vm_laeuft")
+
+    @property
+    def is_on(self):
+        return bool(self.vm.get("running"))
+
+    @property
+    def extra_state_attributes(self):
+        v = self.vm
+        return {"vmid": v.get("vmid"), "art": v.get("type"), "status": v.get("status"), "autostart": v.get("onboot"),
+                "kerne": v.get("cpus"), "ram_gb": v.get("mem_gb"), "platte_gb": v.get("disk_gb")}

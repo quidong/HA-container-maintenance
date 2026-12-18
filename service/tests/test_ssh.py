@@ -123,12 +123,22 @@ class SshCoreTest(unittest.TestCase):
             t.join()
         self.assertEqual(self.ssh.installs.count("10.0.0.9"), 1)
 
-    def test_ssh_preferred_over_helper(self):
+    def test_docker_host_uses_ssh_for_os(self):
         self.core.scan_containers()
         self.core.collect_all("collect")
         self.assertEqual(self.core.state["hosts"]["vm"]["access"], "ssh")
-        self.assertEqual([c for c in self.f.host_calls if c[0] == 5], [], "kein Helfer-Container mehr")
         self.assertIn("ep", self.core.state["hosts"]["vm"], "Container laufen weiter über Portainer")
+
+    def test_host_without_ssh_gets_no_os_access(self):
+        self.f.host(7, "ohne-ssh")
+        self.core.scan_containers()
+        self.core.collect_all("collect")
+        h = self.core.state["hosts"]["ohne-ssh"]
+        self.assertNotIn("system", h, "ohne SSH-Eintrag keine Betriebssystem-Daten")
+        self.assertFalse(self.core.reachable("ohne-ssh"))
+        self.core.os_update("ohne-ssh", "all")
+        self.assertIn("kein SSH-Zugang", h["os_update"]["text"])
+        self.assertFalse([c for c in self.f.calls if "/containers/create" in c[1]], "nie ein Helfer-Container")
 
     def test_update_and_restart_via_ssh(self):
         self.core.scan_containers()

@@ -9,11 +9,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .checks import check
-from .hostinfo import HostError, HostHelper, summarize
+from .hostinfo import HostError, summarize
 from .remote import SshRunner, script_sha
 from .maintenance import Checker, os_support
+from .proxmox import Proxmox
 from .portainer import ApiError, Portainer
-from .scan import DOCKER_TYPES, HELPER, HOST_HELPER, Scanner
+from .scan import DOCKER_TYPES, HELPER, Scanner
 from .updater import UpdateFailed, Updater
 
 OS_POLICIES = ("manual", "security", "all")
@@ -45,14 +46,18 @@ class Core:
             pass
         self.p = Portainer(options.get("portainer_url", ""), options.get("portainer_token", ""),
                            options.get("verify_ssl", True))
-        self.helper = HostHelper(self.p, options.get("helper_image", "ghcr.io/quidong/systempflege:latest"),
-                                 sleep=sleep)
-        # SSH-Zugang je Host (config "hosts": {"Name": {"ssh": "adresse"}}), sonst Helfer-Container über Portainer
+        # Betriebssystem-Zugang je Host nur per SSH (config "hosts": {"Name": {"ssh": "adresse"}})
         key = options.get("ssh_key", str(self.data / "ssh" / "id_ed25519"))
         self.ssh = options.get("ssh_runner") or (SshRunner(key, self.data / "ssh" / "known_hosts")
                                                  if Path(key).exists() else None)
         for name in self.ssh_hosts():
             self.state["hosts"].setdefault(name, {"name": name})
+        # Proxmox-API (nur lesen): config "proxmox": {"host": "Proxmox", "url": "https://…:8006"}, Token aus PROXMOX_TOKEN
+        pve = self.opt.get("proxmox") or {}
+        self.pve_host = pve.get("host")
+        url = pve.get("url") or (f"https://{self.ssh_hosts()[self.pve_host]}:8006" if self.pve_host in self.ssh_hosts() else None)
+        self.pve = options.get("proxmox_api") or (Proxmox(url, options["proxmox_token"], pve.get("verify_ssl", False))
+                                                  if url and options.get("proxmox_token") else None)
 
     # --- Grundlagen ----------------------------------------------------
     @property
@@ -123,16 +128,15 @@ class Core:
     def endpoints(self):
         return {e["Name"]: e["Id"] for e in self.p.endpoints() if e.get("Type") in DOCKER_TYPES}
 
-    # --- Zugang zum Host: SSH, sonst Helfer-Container ----------------------
+    # --- Zugang zum Host: nur per SSH ---------------------------------------
     def ssh_hosts(self):
         return {n: c["ssh"] for n, c in (self.opt.get("hosts") or {}).items() if isinstance(c, dict) and c.get("ssh")}
 
     def reachable(self, name):
         """Kann der Dienst diesen Host gerade erreichen (für Betriebssystem-Aufgaben)?"""
-        h = self.host(name)
-        if self.ssh and name in self.ssh_hosts():
-            return h.get("online", True)
-        return h.get("online") and "ep" in h
+        if not (self.ssh and name in self.ssh_hosts()):
+            return False
+        return self.host(name).get("online", True)
 
     def host_run(self, name, mode, arg="", timeout=300):
         address = self.ssh_hosts().get(name) if self.ssh else None
@@ -145,10 +149,7 @@ class Core:
                         h["script_sha"] = script_sha()
                     self.log(f"{name}: Host-Skript aktualisiert")
             return self.ssh.run(address, mode, arg, timeout=timeout)
-        h = self.host(name)
-        if "ep" not in h:
-            raise HostError("kein Zugang (weder SSH noch Portainer)")
-        return self.helper.run(h["ep"], mode, arg, timeout=timeout)
+        raise HostError("kein SSH-Zugang eingerichtet")
 
     # --- Container -----------------------------------------------------
     def scan_containers(self):
@@ -233,7 +234,7 @@ class Core:
                 continue
             for item in items:
                 cname = item["Names"][0].lstrip("/")
-                if item.get("State") == "running" or cname.startswith((HELPER, HOST_HELPER)):
+                if item.get("State") == "running" or cname.startswith(HELPER):
                     continue
                 try:
                     info = self.p.inspect(ep, item["Id"])
@@ -270,21 +271,20 @@ class Core:
     # --- Betriebssystem ------------------------------------------------
     def collect(self, name, mode="collect", refresh=False):
         h = self.host(name)
-        via_ssh = bool(self.ssh and name in self.ssh_hosts())
-        if not via_ssh and "ep" not in h:
+        if not (self.ssh and name in self.ssh_hosts()):
             return None
         try:
             info = summarize(self.host_run(name, mode, "refresh" if refresh else "", timeout=600))
         except HostError as err:
             with self.lock:
                 h["system_error"] = str(err)
-                if via_ssh and "ep" not in h:
+                if "ep" not in h:
                     h["online"] = False
             return None
         with self.lock:
             h.pop("system_error", None)
-            h["access"] = "ssh" if via_ssh else "helper"
-            if via_ssh and "ep" not in h:
+            h["access"] = "ssh"
+            if "ep" not in h:
                 h["online"] = True
             if mode == "metrics":
                 h.setdefault("system", {}).update({k: v for k, v in info.items() if k != "packages"})
@@ -297,16 +297,29 @@ class Core:
 
     def collect_all(self, mode="collect"):
         with self.lock:
-            names = [n for n, h in self.state["hosts"].items()
-                     if (h.get("online") and "ep" in h) or (self.ssh and n in self.ssh_hosts())]
+            names = [n for n in self.state["hosts"] if self.ssh and n in self.ssh_hosts()]
         for name in names:
             h = self.host(name)
             refresh = mode == "collect" and self.clock() - h.get("refreshed", 0) > 20 * 3600
             self.collect(name, mode, refresh)
 
+    def collect_proxmox(self):
+        """VMs und Speicher des Proxmox-Hosts über die API."""
+        if not (self.pve and self.pve_host):
+            return
+        h = self.host(self.pve_host)
+        try:
+            data = self.pve.overview()
+        except ApiError as err:
+            with self.lock:
+                h["pve_error"] = str(err)
+            return
+        with self.lock:
+            h.pop("pve_error", None)
+            h["vms"], h["storage"], h["pve_time"] = data["vms"], data["storage"], self.clock()
+
     def os_update(self, name, kind):
         """kind: security oder all. Wartet, bis apt fertig ist."""
-        h = self.host(name)
         self.log(f"{name}: Betriebssystem-Update ({'Sicherheit' if kind == 'security' else 'alle Pakete'}) beginnt")
         try:
             res = self.host_run(name, "apply", kind, timeout=600)
@@ -387,12 +400,11 @@ class Core:
         while self.clock() < end and back is None:
             self.sleep(20)
             try:
-                if "ep" in h or not (self.ssh and name in self.ssh_hosts()):
+                if "ep" in h:  # Docker-Host: Endpoint-Id kann sich nach dem Neustart nicht ändern, aber prüfen
                     ep = self.endpoints().get(name)
-                    if ep is None:
-                        continue
-                    with self.lock:
-                        h["ep"] = ep
+                    if ep is not None:
+                        with self.lock:
+                            h["ep"] = ep
                 info = summarize(self.host_run(name, "metrics", timeout=120))
                 if info.get("boot_id") and info["boot_id"] != job["boot_id"]:
                     back = self.clock()
@@ -444,7 +456,7 @@ class Core:
 
     def _running(self, ep):
         return {c["Names"][0].lstrip("/") for c in self.p.containers(ep)
-                if c.get("State") == "running" and not c["Names"][0].lstrip("/").startswith((HELPER, HOST_HELPER))}
+                if c.get("State") == "running" and not c["Names"][0].lstrip("/").startswith(HELPER)}
 
     def _restart_result(self, name, ok, text):
         h = self.host(name)
@@ -557,6 +569,7 @@ class Core:
             self.watchdog()
         if self.due("metrics", self.opt.get("metrics_minutes", 10) * 60):
             threading.Thread(target=self.collect_all, args=("metrics",), daemon=True).start()
+            threading.Thread(target=self.collect_proxmox, daemon=True).start()
         now = self.now()
         start = datetime.strptime(self.opt.get("night", "03:00"), "%H:%M").time()
         in_night = start <= now.time() < (datetime.combine(now.date(), start) + timedelta(hours=2)).time()
@@ -572,6 +585,7 @@ class Core:
     def _cycle(self):
         self.scan_containers()
         self.collect_all("collect")
+        self.collect_proxmox()
         if self.clock() - self.state.get("maintained", 0) >= WEEK:
             self.check_maintenance()
 
@@ -633,6 +647,16 @@ class Core:
             if sup.get("days_left") is not None and sup["days_left"] < 180:
                 add(f"eol:{name}", "error" if sup["days_left"] < 0 else "warning",
                     f"{label}: {sysinfo.get('os')} bekommt ab {sup['eol']} keine Sicherheitsupdates mehr", name)
+            if h.get("pve_error"):
+                add(f"pve:{name}", "warning", f"{label}: {h['pve_error']}", name)
+            for st in h.get("storage", []):
+                if st.get("pct") is not None and st["pct"] >= 90:
+                    add(f"storage:{name}:{st['name']}", "error", f"{label}: Speicher {st['name']} zu {st['pct']:.0f} % voll", name)
+            # VMs mit Autostart sollen laufen; während eines Neustarts und kurz danach starten sie noch
+            host_starting = (snap.get("job") or {}).get("host") == name or self.clock() < self.quiet_until
+            for vm in h.get("vms", []) if not host_starting and h.get("online", True) else []:
+                if vm.get("onboot") and not vm["running"]:
+                    add(f"vm:{name}:{vm['vmid']}", "error", f"VM {vm['name']} ({label}) läuft nicht", name)
             for c in h.get("containers", []):
                 if c.get("running") and c.get("restart_policy") in ("no", "", None) \
                         and c["name"] not in (self.opt.get("exclude") or []):
