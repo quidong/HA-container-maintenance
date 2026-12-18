@@ -271,8 +271,7 @@ class Core:
         except HostError as err:
             return self._os_result(name, False, f"nicht gestartet – {err}")
         if res.get("nothing"):
-            self.log(f"{name}: keine passenden Updates")
-            return True
+            return self._os_result(name, True, "keine passenden Updates")
         if not res.get("started"):
             return self._os_result(name, False, f"nicht gestartet – {res.get('error', 'unbekannt')}")
         with self.lock:

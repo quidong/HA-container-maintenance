@@ -182,6 +182,16 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(self.core.os_update("vm", "all"))
         self.assertNotIn("osfail:vm", {i["key"] for i in self.core.snapshot()["issues"]})
 
+    def test_nothing_to_update_clears_failure(self):
+        """Nach neu aufgesetztem Host gibt es nichts zu tun: auch das nimmt die alte Störung zurück."""
+        self.ready()
+        self.f.hosts[5]["sys"]["apt_fails"] = "100"
+        self.assertFalse(self.core.os_update("vm", "all"))
+        self.assertIn("osfail:vm", {i["key"] for i in self.core.snapshot()["issues"]})
+        self.f.hosts[5]["sys"]["upd"] = []
+        self.assertTrue(self.core.os_update("vm", "all"))
+        self.assertNotIn("osfail:vm", {i["key"] for i in self.core.snapshot()["issues"]})
+
     def test_restart_container_missing(self):
         self.ready()
         self.f.hosts[5]["containers"]["app"]["stays_down"] = True
