@@ -35,7 +35,9 @@ Siehe [`deploy/docker-compose.yml`](deploy/docker-compose.yml). Die API ist durc
 | POST | `/api/host/policy` | `{"host": …, "os_updates": "manual" \| "security" \| "all", "restart": "notify" \| "auto"}` |
 | POST | `/api/maintenance`, `/api/prune` | Pflege-Check, Images aufräumen |
 
-Optionale `config.json` im Datenordner: `checks` (Liste aus `name`, `type` = `http`/`tcp`/`ping`, `target`), `exclude` (Containernamen), `night` (Beginn des Wartungsfensters, Standard `03:00`), `scan_hours`, `metrics_minutes`, `max_age_months`.
+Optionale `config.json` im Datenordner: `checks` (Liste aus `name`, `type` = `http`/`tcp`/`ping`, `target`), `exclude` (Containernamen), `night` (Beginn des Wartungsfensters, Standard `03:00`), `scan_hours`, `metrics_minutes`, `max_age_months`, `names` (Anzeigenamen für Hosts in Meldungen, z. B. `{"local": "Server"}`).
+
+Ein Prüfziel gilt erst nach drei Fehlversuchen in Folge (rund drei Minuten) als Störung. So lösen kurze Aussetzer keine Meldung aus.
 
 Eigene Geräte: [Statusseite](docs/geraete-status.md).
 

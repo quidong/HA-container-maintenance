@@ -260,6 +260,24 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(self.core.state["checks"]["dienst"]["ok"])
         self.assertFalse(self.core.state["checks"]["tot"]["ok"])
 
+        def check_issues():
+            return [i for i in self.core.issues(self.core.snapshot()) if i["key"].startswith("check:")]
+        # Ein einzelner Aussetzer ist noch keine Störung, erst der dritte Fehlversuch in Folge.
+        self.assertEqual(check_issues(), [])
+        self.core.run_checks()
+        self.assertEqual(check_issues(), [])
+        self.core.run_checks()
+        self.assertEqual([i["key"] for i in check_issues()], ["check:tot"])
+        self.assertEqual(self.core.state["checks"]["tot"]["fails"], 3)
+        self.assertEqual(self.core.state["checks"]["dienst"]["fails"], 0)
+
+    def test_display_names(self):
+        self.core.opt["names"] = {"pi": "Raspberry Pi (Server)"}
+        snap = {"hosts": {"pi": {"online": False}, "vm": {"online": False}}}
+        texts = [i["text"] for i in self.core.issues(snap)]
+        self.assertIn("Raspberry Pi (Server) ist nicht erreichbar", texts)
+        self.assertIn("vm ist nicht erreichbar", texts)
+
     def test_api(self):
         server = make_server(self.core, TOKEN, 0)
         Thread(target=server.serve_forever, daemon=True).start()

@@ -18,6 +18,7 @@ from .updater import UpdateFailed, Updater
 OS_POLICIES = ("manual", "security", "all")
 RESTART_POLICIES = ("notify", "auto")
 WATCH_POLICIES = ("always", "unless-stopped", "on-failure")
+CHECK_FAILS = 3  # Fehlversuche in Folge, bevor ein Prüfziel als Störung gilt
 DAY, WEEK = 86400, 7 * 86400
 
 
@@ -444,8 +445,11 @@ class Core:
 
     def run_checks(self):
         result = {}
+        before = self.state.get("checks") or {}
         for item in self.opt.get("checks") or []:
-            result[item["name"]] = dict(check(item), type=item.get("type", "http"), target=item["target"])
+            r = dict(check(item), type=item.get("type", "http"), target=item["target"])
+            r["fails"] = 0 if r["ok"] else (before.get(item["name"]) or {}).get("fails", 0) + 1
+            result[item["name"]] = r
         with self.lock:
             self.state["checks"] = result
 
@@ -516,36 +520,38 @@ class Core:
 
         def add(key, level, text, host=None):
             out.append({"key": key, "level": level, "text": text, "host": host})
+        names = self.opt.get("names") or {}
         for name, h in snap["hosts"].items():
+            label = names.get(name, name)
             if not h.get("online", True):
-                add(f"offline:{name}", "error", f"{name} ist nicht erreichbar", name)
+                add(f"offline:{name}", "error", f"{label} ist nicht erreichbar", name)
             sysinfo = h.get("system") or {}
             pkgs = sysinfo.get("packages") or {}
             if pkgs.get("restart_needed"):
-                add(f"restart:{name}", "warning", f"{name} braucht einen Neustart", name)
+                add(f"restart:{name}", "warning", f"{label} braucht einen Neustart", name)
             if pkgs.get("security"):
-                add(f"security:{name}", "warning", f"{name}: {pkgs['security']} Sicherheitsupdates offen", name)
+                add(f"security:{name}", "warning", f"{label}: {pkgs['security']} Sicherheitsupdates offen", name)
             m = sysinfo.get("metrics") or {}
             for d in m.get("disks", []):
                 if d["pct"] >= 90:
-                    add(f"disk:{name}:{d['mount']}", "error", f"{name}: {d['mount']} zu {d['pct']:.0f} % voll", name)
+                    add(f"disk:{name}:{d['mount']}", "error", f"{label}: {d['mount']} zu {d['pct']:.0f} % voll", name)
             for r in m.get("raid", []):
                 if not r["ok"]:
-                    add(f"raid:{name}:{r['device']}", "error", f"{name}: RAID {r['device']} beschädigt ({r['status']})", name)
+                    add(f"raid:{name}:{r['device']}", "error", f"{label}: RAID {r['device']} beschädigt ({r['status']})", name)
             th = m.get("throttle") or {}
             if th.get("undervoltage"):
-                add(f"voltage:{name}", "error", f"{name}: Unterspannung erkannt", name)
+                add(f"voltage:{name}", "error", f"{label}: Unterspannung erkannt", name)
             if m.get("temp_c") and m["temp_c"] >= 80:
-                add(f"temp:{name}", "warning", f"{name}: {m['temp_c']:.0f} °C", name)
+                add(f"temp:{name}", "warning", f"{label}: {m['temp_c']:.0f} °C", name)
             sup = h.get("os_support") or {}
             if sup.get("days_left") is not None and sup["days_left"] < 180:
                 add(f"eol:{name}", "error" if sup["days_left"] < 0 else "warning",
-                    f"{name}: {sysinfo.get('os')} bekommt ab {sup['eol']} keine Sicherheitsupdates mehr", name)
+                    f"{label}: {sysinfo.get('os')} bekommt ab {sup['eol']} keine Sicherheitsupdates mehr", name)
             last = (h.get("restarts") or {}).get("last") or {}
             if last and not last.get("ok"):
-                add(f"restartfail:{name}", "error", f"{name}: letzter Neustart – {last['text']}", name)
+                add(f"restartfail:{name}", "error", f"{label}: letzter Neustart – {last['text']}", name)
         for key, w in snap.get("watchdog", {}).items():
-            add(f"watchdog:{key}", "error", f"{w['name']} ({w['host']}) läuft nicht und startet nicht", w["host"])
+            add(f"watchdog:{key}", "error", f"{w['name']} ({names.get(w['host'], w['host'])}) läuft nicht und startet nicht", w["host"])
         for image, m in snap.get("maintenance", {}).items():
             if m["level"] == "ungepflegt":
                 text = f"{image.removeprefix('docker.io/').removeprefix('library/')}: {m['reason']}"
@@ -553,6 +559,7 @@ class Core:
                     text += f". Alternative: {m['successor']}"
                 add(f"unmaintained:{image}", "warning", text)
         for name, c in snap.get("checks", {}).items():
-            if not c["ok"]:
+            # Erst nach mehreren Fehlversuchen in Folge melden, damit kurze Aussetzer keine Störung auslösen.
+            if not c["ok"] and c.get("fails", CHECK_FAILS) >= CHECK_FAILS:
                 add(f"check:{name}", "error", f"{name} antwortet nicht ({c['detail']})")
         return out
