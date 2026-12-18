@@ -22,6 +22,8 @@ RESTART_POLICIES = ("notify", "auto")
 WATCH_POLICIES = ("always", "unless-stopped", "on-failure")
 CHECK_FAILS = 3  # Fehlversuche in Folge, bevor ein Prüfziel als Störung gilt
 STARTUP_GRACE = 600  # Sekunden nach einem Host-Neustart, in denen Prüfziele noch hochfahren dürfen
+LOG_DAYS = 14       # Protokoll
+FAILURE_DAYS = 7    # Fehlerliste
 DAY, WEEK = 86400, 7 * 86400
 
 
@@ -192,8 +194,9 @@ class Core:
             try:
                 replaced = updater.update(c["ep"], c["name"], c["kind"])
                 self.log(f"{label}: " + ("aktualisiert und läuft" if replaced else "war schon aktuell"))
+                self._resolve(f"update:{c['host']}/{c['name']}")
             except UpdateFailed as err:
-                self._fail(f"{label}: Update fehlgeschlagen – {err}")
+                self._fail(f"{label}: Update fehlgeschlagen – {err}", f"update:{c['host']}/{c['name']}")
                 if c["kind"] in ("portainer", "agent"):
                     self.log("Abbruch der restlichen Updates")
                     break
@@ -210,11 +213,32 @@ class Core:
         for old in sorted(folder.glob("portainer-*.tar.gz"))[:-3]:
             old.unlink()
 
-    def _fail(self, text):
+    def _fail(self, text, key=None):
+        """Fehler merken. key: wofür (z. B. "os:<host>"), damit ein späterer Erfolg ihn wieder entfernt."""
         self.log(text)
         with self.lock:
-            self.state.setdefault("failures", [])
-            self.state["failures"] = (self.state["failures"] + [{"t": self.clock(), "text": text}])[-20:]
+            entry = {"t": self.clock(), "text": text}
+            if key:
+                entry["key"] = key
+            self.state["failures"] = (self.state.get("failures", []) + [entry])[-20:]
+
+    def _resolve(self, key):
+        """Die Aufgabe hat inzwischen geklappt: frühere Fehler dazu sind erledigt."""
+        with self.lock:
+            self.state["failures"] = [f for f in self.state.get("failures", []) if f.get("key") != key]
+
+    def prune_log(self):
+        """Alte Protokolleinträge (14 Tage) und Fehler (7 Tage) entfernen."""
+        now = self.clock()
+        with self.lock:
+            self.state["log"] = [x for x in self.state["log"] if now - x["t"] < LOG_DAYS * DAY]
+            self.state["failures"] = [f for f in self.state.get("failures", []) if now - f["t"] < FAILURE_DAYS * DAY]
+
+    def clear_log(self):
+        with self.lock:
+            self.state["log"], self.state["failures"] = [], []
+        self.log("Protokoll geleert")
+        self.save()
 
     # --- Watchdog ------------------------------------------------------
     def _mark_oom(self, host, cname):
@@ -368,14 +392,18 @@ class Core:
     def _os_result(self, name, ok, text):
         with self.lock:
             self.host(name)["os_update"] = {"t": self.clock(), "ok": ok, "text": text}
-        (self.log if ok else self._fail)(f"{name}: Betriebssystem-Update {text}")
+        if ok:
+            self.log(f"{name}: Betriebssystem-Update {text}")
+            self._resolve(f"os:{name}")
+        else:
+            self._fail(f"{name}: Betriebssystem-Update {text}", f"os:{name}")
         return ok
 
     def restart_host(self, name):
         h = self.host(name)
         before = self.collect(name, "metrics")
         if not before:
-            self._fail(f"{name}: vor dem Neustart nicht erreichbar")
+            self._fail(f"{name}: vor dem Neustart nicht erreichbar", f"restart:{name}")
             return False
         expected = sorted({c["name"] for c in h.get("containers", [])
                            if c["running"] and c.get("restart_policy") in WATCH_POLICIES})
@@ -397,7 +425,7 @@ class Core:
         if not res.get("started"):
             with self.lock:
                 self.state["job"] = None
-            self._fail(f"{name}: Neustart nicht ausgelöst – {res.get('error', '')}")
+            self._fail(f"{name}: Neustart nicht ausgelöst – {res.get('error', '')}", f"restart:{name}")
             return False
         self.log(f"{name}: Neustart ausgelöst, warte auf Rückkehr")
         return self._verify_restart(name)
@@ -475,7 +503,11 @@ class Core:
             stats = h.setdefault("restarts", {"ok": 0, "failed": 0})
             stats["ok" if ok else "failed"] += 1
             stats["last"] = {"t": self.clock(), "ok": ok, "text": text}
-        (self.log if ok else self._fail)(f"{name}: Neustart {'erfolgreich' if ok else 'PROBLEM'} – {text}")
+        if ok:
+            self.log(f"{name}: Neustart erfolgreich – {text}")
+            self._resolve(f"restart:{name}")
+        else:
+            self._fail(f"{name}: Neustart PROBLEM – {text}", f"restart:{name}")
         self.collect(name)
         self.scan_containers()
         return ok
@@ -574,6 +606,8 @@ class Core:
         if not self.configured:
             return
         self.run_checks()
+        if self.due("prune_log", DAY):
+            self.prune_log()
         if self.due("watchdog", 300):
             self.watchdog()
         if self.due("metrics", self.opt.get("metrics_minutes", 10) * 60):

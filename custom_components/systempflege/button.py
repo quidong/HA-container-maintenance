@@ -4,7 +4,8 @@ from homeassistant.const import EntityCategory
 from .entity import ContainerEntity, HostEntity, ServiceEntity
 from .platform import setup_dynamic
 
-SERVICE = {"jetzt_pruefen": "/api/scan", "pflege_check": "/api/maintenance", "images_aufraeumen": "/api/prune"}
+SERVICE = {"jetzt_pruefen": "/api/scan", "pflege_check": "/api/maintenance", "images_aufraeumen": "/api/prune",
+           "protokoll_leeren": "/api/log/clear"}
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -23,6 +24,9 @@ class ServiceButton(ServiceEntity, ButtonEntity):
     def __init__(self, c, key):
         super().__init__(c, key)
         self.key = key
+        if key == "protokoll_leeren":
+            self._attr_entity_category = EntityCategory.CONFIG
+            self._attr_icon = "mdi:notification-clear-all"
 
     async def async_press(self):
         await self.coordinator.action(SERVICE[self.key])

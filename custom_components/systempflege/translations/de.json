@@ -137,6 +137,9 @@
       },
       "container_neustarten": {
         "name": "Neu starten"
+      },
+      "protokoll_leeren": {
+        "name": "Protokoll leeren"
       }
     },
     "select": {

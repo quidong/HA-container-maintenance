@@ -262,6 +262,33 @@ class ServiceTest(unittest.TestCase):
         self.core.scan_containers()
         self.assertNotIn("oom:vm:app", {i["key"] for i in self.core.snapshot()["issues"]}, "nach dem Neustart erledigt")
 
+    def test_failure_resolved_by_later_success(self):
+        self.ready()
+        self.core._os_result("pi", False, "Fehler 100: dpkg")
+        self.core._os_result("vm", False, "Fehler 100: dpkg")
+        self.assertEqual(len(self.core.state["failures"]), 2)
+        self.core._os_result("pi", True, "fertig")
+        texts = [f["text"] for f in self.core.state["failures"]]
+        self.assertEqual(texts, ["vm: Betriebssystem-Update Fehler 100: dpkg"], "nur der Fehler von pi ist erledigt")
+        self.core._restart_result("vm", False, "kam nicht zurück")
+        self.core._restart_result("vm", True, "zurück nach 50 s")
+        self.assertFalse([f for f in self.core.state["failures"] if f.get("key") == "restart:vm"])
+
+    def test_prune_and_clear_log(self):
+        self.core._fail("alter Fehler")
+        self.core.log("alter Eintrag")
+        self.ft.t += 8 * 86400
+        self.core._fail("neuer Fehler")
+        self.core.prune_log()
+        self.assertEqual([f["text"] for f in self.core.state["failures"]], ["neuer Fehler"], "Fehler nach 7 Tagen weg")
+        self.assertIn("alter Eintrag", self.logs(), "Protokoll hält 14 Tage")
+        self.ft.t += 7 * 86400
+        self.core.prune_log()
+        self.assertNotIn("alter Eintrag", self.logs())
+        self.core.clear_log()
+        self.assertEqual(self.core.state["failures"], [])
+        self.assertEqual([x["text"] for x in self.core.state["log"]], ["Protokoll geleert"])
+
     def test_watchdog(self):
         self.core.scan_containers()
         self.f.hosts[5]["containers"]["app"]["State"] = {"Running": False, "Status": "exited", "ExitCode": 1}
@@ -402,6 +429,9 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(call("/api/host/restart", {"host": "unbekannt"})[0], 400)
         self.assertEqual(call("/api/os/update", {"host": "pi", "kind": "alles"})[0], 400)
         self.assertEqual(call("/api/containers/update", {"targets": []})[0], 400)
+        self.core._fail("irgendwas")
+        self.assertEqual(call("/api/log/clear", {})[0], 202)
+        self.assertEqual(call("/api/state")[1]["failures"], [])
         with self.assertRaises(SystemExit):
             make_server(self.core, "kurz", 0)
 

@@ -88,6 +88,9 @@ def make_server(core, token, port=8100):
                 return core.start(f"OS-Update {body['host']}", core.os_update, host(), kind)
             if path == "/api/host/restart":
                 return core.start(f"Neustart {body['host']}", core.restart_host, host())
+            if path == "/api/log/clear":
+                core.clear_log()
+                return True
             if path == "/api/host/policy":
                 core.set_policy(host(), body.get("os_updates"), body.get("restart"))
                 return True

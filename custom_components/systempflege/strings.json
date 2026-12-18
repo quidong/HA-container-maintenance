@@ -137,6 +137,9 @@
       },
       "container_neustarten": {
         "name": "Restart"
+      },
+      "protokoll_leeren": {
+        "name": "Clear log"
       }
     },
     "select": {

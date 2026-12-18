@@ -49,7 +49,8 @@ STATE = {
 def mock_api(aioclient_mock, state=STATE):
     aioclient_mock.clear_requests()
     aioclient_mock.get(f"{URL}/api/state", json=state)
-    for path in ("/api/scan", "/api/os/update", "/api/host/policy", "/api/containers/update", "/api/host/restart"):
+    for path in ("/api/scan", "/api/os/update", "/api/host/policy", "/api/containers/update", "/api/host/restart",
+                 "/api/log/clear"):
         aioclient_mock.post(f"{URL}{path}", json={"ok": True}, status=202)
 
 
@@ -122,6 +123,8 @@ async def test_actions(hass: HomeAssistant, aioclient_mock):
     assert (f"{URL}/api/containers/update", {"targets": [["pi", "web"]]}) in posts
     assert (f"{URL}/api/host/policy", {"host": "pi", "restart": "auto"}) in posts
     assert (f"{URL}/api/os/update", {"host": "pi", "kind": "security"}) in posts
+    await hass.services.async_call("button", "press", {"entity_id": eid(hass, "button", "_protokoll_leeren")}, blocking=True)
+    assert f"{URL}/api/log/clear" in [str(url) for method, url, _, _ in aioclient_mock.mock_calls if method == "POST"]
 
 
 async def test_repairs_and_new_container(hass: HomeAssistant, aioclient_mock):
