@@ -1,6 +1,6 @@
 """Betriebssystem, Pakete und Kennzahlen eines Hosts über einen Helfer-Container."""
 import re
-import secrets
+import threading
 import time
 
 from .portainer import ApiError
@@ -103,9 +103,22 @@ class HostHelper:
         self.image = image
         self.sleep = sleep
         self.clock = clock
+        self.locks = {}
+        self.guard = threading.Lock()
 
     def run(self, ep, mode, arg="", timeout=300):
-        name = f"{HOST_HELPER}-{mode}-{secrets.token_hex(3)}"
+        # Fester Name: Werkzeuge, die Container zählen (z. B. Portainer in HA), sehen keine neuen Einträge
+        with self.guard:
+            lock = self.locks.setdefault(ep, threading.Lock())
+        with lock:
+            return self._run(ep, mode, arg, timeout)
+
+    def _run(self, ep, mode, arg, timeout):
+        name = HOST_HELPER
+        try:
+            self.p.docker(ep, "DELETE", f"/containers/{name}?force=1")
+        except ApiError:
+            pass
         try:
             self._ensure_image(ep)
             self.p.docker(ep, "POST", f"/containers/create?name={name}", {

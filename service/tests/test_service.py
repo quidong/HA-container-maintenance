@@ -142,6 +142,8 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual((hc["Privileged"], hc["PidMode"], hc["NetworkMode"]), (True, "host", "none"))
         for host in self.f.hosts.values():
             self.assertFalse([n for n in host["containers"] if n.startswith("systempflege-host")], "Helfer aufgeräumt")
+        names = {p for m, p in self.f.calls if "/containers/create?name=systempflege-host" in p}
+        self.assertEqual(len(names), 1, "immer derselbe Helfername")
         self.core.collect_all("collect")
         self.assertEqual(self.f.host_calls[-1][1], ["collect"], "innerhalb von 20 h nicht erneut auffrischen")
 
