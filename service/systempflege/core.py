@@ -266,14 +266,12 @@ class Core:
         try:
             res = self.helper.run(h["ep"], "apply", kind, timeout=600)
         except HostError as err:
-            self._fail(f"{name}: OS-Update nicht gestartet – {err}")
-            return False
+            return self._os_result(name, False, f"nicht gestartet – {err}")
         if res.get("nothing"):
             self.log(f"{name}: keine passenden Updates")
             return True
         if not res.get("started"):
-            self._fail(f"{name}: OS-Update nicht gestartet – {res.get('error', 'unbekannt')}")
-            return False
+            return self._os_result(name, False, f"nicht gestartet – {res.get('error', 'unbekannt')}")
         with self.lock:
             self.state["job"] = {"type": "os", "host": name, "kind": kind, "started": self.clock()}
         self.save()
@@ -295,14 +293,17 @@ class Core:
                     self.state["job"] = None
                 self.collect(name)
                 if rc == "0":
-                    self.log(f"{name}: Betriebssystem-Update fertig")
-                    return True
-                self._fail(f"{name}: OS-Update mit Fehler {rc}: " + " | ".join(info.get("log", [])[-3:]))
-                return False
+                    return self._os_result(name, True, "fertig")
+                return self._os_result(name, False, f"Fehler {rc}: " + " | ".join(info.get("log", [])[-3:]))
         with self.lock:
             self.state["job"] = None
-        self._fail(f"{name}: OS-Update nach {limit // 60} Minuten nicht fertig")
-        return False
+        return self._os_result(name, False, f"nach {limit // 60} Minuten nicht fertig")
+
+    def _os_result(self, name, ok, text):
+        with self.lock:
+            self.host(name)["os_update"] = {"t": self.clock(), "ok": ok, "text": text}
+        (self.log if ok else self._fail)(f"{name}: Betriebssystem-Update {text}")
+        return ok
 
     def restart_host(self, name):
         h = self.host(name)
@@ -588,6 +589,9 @@ class Core:
                         and c["name"] not in (self.opt.get("exclude") or []):
                     add(f"nopolicy:{name}:{c['name']}", "warning",
                         f"{c['name']} ({label}) hat keine Neustart-Regel und startet nach einem Neustart nicht von selbst", name)
+            osu = h.get("os_update") or {}
+            if osu and not osu.get("ok"):
+                add(f"osfail:{name}", "error", f"{label}: Betriebssystem-Update fehlgeschlagen – {osu.get('text', '')}", name)
             last = (h.get("restarts") or {}).get("last") or {}
             if last and not last.get("ok"):
                 add(f"restartfail:{name}", "error", f"{label}: letzter Neustart – {last['text']}", name)

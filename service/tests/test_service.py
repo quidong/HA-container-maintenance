@@ -175,6 +175,12 @@ class ServiceTest(unittest.TestCase):
         self.f.hosts[5]["sys"]["apt_fails"] = "100"
         self.assertFalse(self.core.os_update("vm", "all"))
         self.assertIn("Fehler 100", self.logs())
+        issues = {i["key"]: i for i in self.core.snapshot()["issues"]}
+        self.assertEqual(issues["osfail:vm"]["level"], "error", "fehlgeschlagenes Update ist eine Störung")
+        # Ein späterer erfolgreicher Lauf nimmt die Störung zurück
+        self.f.hosts[5]["sys"]["apt_fails"] = "0"
+        self.assertTrue(self.core.os_update("vm", "all"))
+        self.assertNotIn("osfail:vm", {i["key"] for i in self.core.snapshot()["issues"]})
 
     def test_restart_container_missing(self):
         self.ready()
