@@ -7,6 +7,13 @@ from .core import Core
 from .server import make_server
 
 data = os.environ.get("DATA_DIR", "/data")
+# Zugangsdaten aus einer eingebundenen Datei (KEY=wert je Zeile), falls vorhanden
+secrets = Path(os.environ.get("SECRETS_FILE", "/run/systempflege/secrets.env"))
+if secrets.exists():
+    for line in secrets.read_text().splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key and not key.startswith("#"):
+            os.environ.setdefault(key.strip(), value.strip().strip('"'))
 cfg_file = Path(data) / "config.json"
 options = json.loads(cfg_file.read_text()) if cfg_file.exists() else {}
 # Geheimnisse kommen aus der Umgebung, nicht aus der Datei
