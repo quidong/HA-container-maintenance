@@ -32,9 +32,22 @@ class ContainerUpdate(ContainerEntity, UpdateEntity):
         return self.installed_version
 
     @property
+    def _progress(self):
+        return ((self.coordinator.data or {}).get("progress") or {}).get(f"{self.host}/{self.cname}")
+
+    @property
     def in_progress(self):
+        pct = self._progress
+        if pct is not None:
+            return pct < 100
         busy = (self.coordinator.data or {}).get("busy") or ""
         return f"{self.cname} ({self.host})" in busy or self.coordinator.is_queued(self.host, self.cname)
+
+    @property
+    def update_percentage(self):
+        """Prozent vom Dienst (Laden des Images nach Bytes, dann Austausch und Prüfung)."""
+        pct = self._progress
+        return pct if pct is not None and pct < 100 else None
 
     @property
     def release_summary(self):

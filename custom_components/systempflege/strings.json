@@ -97,6 +97,9 @@
       },
       "esphome_updates": {
         "name": "ESPHome-Updates"
+      },
+      "fortschritt": {
+        "name": "Fortschritt"
       }
     },
     "binary_sensor": {

@@ -358,6 +358,50 @@ class ServiceTest(unittest.TestCase):
         self.core.update_containers(todo)
         self.assertEqual(self.f.updated, ["portainer", "portainer_agent"])
 
+    def test_updates_run_in_parallel_per_host_dns_last(self):
+        """Hosts parallel, auf einem Host nacheinander; DNS-Container erst, wenn alle anderen fertig sind."""
+        self.f.add(3, "unbound", "mvance/unbound-rpi:latest")
+        self.f.add(3, "cache", "redis:7")
+        for ref in ("mvance/unbound-rpi:latest", "library/redis:7"):
+            self.f.remote["docker.io/" + ref] = NEW
+        self.f.hosts[3]["helper_delay"], self.f.hosts[5]["helper_delay"] = 0.2, 0.8   # vm braucht länger
+        self.core.scan_containers()
+        todo = self.core.select([["pi", "unbound"], ["pi", "cache"], ["vm", "app"]])
+        self.core.update_containers(todo)
+        self.assertEqual(sorted(self.f.updated), ["app", "cache", "unbound"])
+        runs = {name: (start, end) for _, name, start, end in self.f.helper_runs}
+        self.assertLess(runs["app"][0], runs["cache"][1], "vm und pi laufen gleichzeitig")
+        self.assertLess(runs["cache"][0], runs["app"][1])
+        self.assertGreaterEqual(runs["unbound"][0], max(runs["app"][1], runs["cache"][1]), "DNS erst zum Schluss")
+        self.assertEqual(self.core.state["progress"], {})
+        self.assertIsNone(self.core.state["progress_total"])
+
+    def test_update_progress_in_percent(self):
+        """Fortschritt je Container (Pull nach Bytes) und gesamt, sichtbar in „busy“."""
+        self.core.scan_containers()
+        seen, busy = [], []
+        original = self.core._progress_text
+
+        def record():
+            original()
+            seen.append(dict(self.core.state.get("progress") or {}))
+            busy.append(self.core.state.get("busy"))
+        self.core._progress_text = record
+        self.core.update_containers(self.core.select([["vm", "app"]]))
+        values = [p["vm/app"] for p in seen if "vm/app" in p]
+        self.assertEqual(values, sorted(values), "Fortschritt läuft nie zurück")
+        self.assertTrue(any(2 < v < 80 for v in values), f"Zwischenstände beim Laden fehlen: {values}")
+        self.assertEqual(values[-1], 100)
+        self.assertTrue(any(b and "%" in b and "Aktualisiere app (vm)" in b for b in busy), busy)
+        self.assertIn((5, "a/app:latest"), self.f.pulls)
+
+    def test_pull_error_leaves_it_to_the_helper(self):
+        self.f.hosts[5]["pull_error"] = "toomanyrequests"
+        self.core.scan_containers()
+        self.core.update_containers(self.core.select([["vm", "app"]]))
+        self.assertIn("app", self.f.updated)
+        self.assertIn("Image vorab laden fehlgeschlagen", self.logs())
+
     def test_prune(self):
         self.core.scan_containers()
         self.core.prune()

@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -16,6 +17,9 @@ from .proxmox import Proxmox
 from .portainer import PRUNE_TIMEOUT, ApiError, Portainer
 from .scan import DOCKER_TYPES, HELPER, Scanner
 from .updater import UpdateFailed, Updater
+
+# DNS-Container zuletzt: während sie neu starten, können andere Hosts keine Namen auflösen
+DNS_IMAGE = re.compile(r"pihole|unbound|adguard|dnsmasq|coredns|bind9|technitium", re.I)
 
 OS_POLICIES = ("manual", "security", "all")
 RESTART_POLICIES = ("notify", "auto")
@@ -187,22 +191,68 @@ class Core:
         return sorted(found, key=lambda c: (order.get(c["kind"], 2), c["host"], c["name"]))
 
     def update_containers(self, containers):
-        for i, c in enumerate(containers):
-            label = f"{c['name']} ({c['host']})"
-            with self.lock:
-                self.state["busy"] = f"Aktualisiere {label}, {i + 1} von {len(containers)}"
-            updater = Updater(self.p, lambda t, label=label: self.log(f"{label}: {t}"), self._portainer_backup,
-                              sleep=self.sleep)
-            try:
-                replaced = updater.update(c["ep"], c["name"], c["kind"])
-                self.log(f"{label}: " + ("aktualisiert und läuft" if replaced else "war schon aktuell"))
-                self._resolve(f"update:{c['host']}/{c['name']}")
-            except UpdateFailed as err:
-                self._fail(f"{label}: Update fehlgeschlagen – {err}", f"update:{c['host']}/{c['name']}")
-                if c["kind"] in ("portainer", "agent"):
+        """Container aktualisieren: Portainer und Agenten zuerst und einzeln, danach alle Hosts parallel
+        (auf einem Host nacheinander), DNS-Container zum Schluss, damit die anderen beim Laden Namen auflösen."""
+        with self.lock:
+            self.state["progress"] = {f"{c['host']}/{c['name']}": 0 for c in containers}
+        self._progress_text()
+        try:
+            first = [c for c in containers if c["kind"] in ("portainer", "agent")]
+            dns = [c for c in containers if c not in first and DNS_IMAGE.search(c.get("image") or "")]
+            rest = [c for c in containers if c not in first and c not in dns]
+            for c in first:
+                if not self._update_one(c):
                     self.log("Abbruch der restlichen Updates")
-                    break
-        self.scan_containers()
+                    return
+            by_host = {}
+            for c in rest:
+                by_host.setdefault(c["host"], []).append(c)
+            threads = [threading.Thread(target=lambda items=items: [self._update_one(c) for c in items], daemon=True)
+                       for items in by_host.values()]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            for c in dns:
+                self._update_one(c)
+        finally:
+            with self.lock:
+                self.state["progress"], self.state["progress_total"] = {}, None
+            self.scan_containers()
+
+    def _update_one(self, c):
+        label, key = f"{c['name']} ({c['host']})", f"{c['host']}/{c['name']}"
+
+        def progress(pct):
+            with self.lock:
+                if self.state.get("progress", {}).get(key, 0) < pct:
+                    self.state["progress"][key] = pct
+            self._progress_text()
+        updater = Updater(self.p, lambda t: self.log(f"{label}: {t}"), self._portainer_backup, sleep=self.sleep,
+                          progress=progress)
+        try:
+            replaced = updater.update(c["ep"], c["name"], c["kind"])
+            self.log(f"{label}: " + ("aktualisiert und läuft" if replaced else "war schon aktuell"))
+            self._resolve(f"update:{c['host']}/{c['name']}")
+            return True
+        except UpdateFailed as err:
+            self._fail(f"{label}: Update fehlgeschlagen – {err}", f"update:{c['host']}/{c['name']}")
+            return False
+        finally:
+            progress(100)
+
+    def _progress_text(self):
+        """Gesamtfortschritt und laufende Container in „busy“ (fertige und fehlgeschlagene zählen voll)."""
+        with self.lock:
+            prog = self.state.get("progress") or {}
+            if not prog:
+                return
+            total = round(sum(prog.values()) / len(prog))
+            running = [k.split("/", 1)[1] + f" ({k.split('/', 1)[0]})" for k, v in prog.items() if 0 < v < 100]
+            done = sum(1 for v in prog.values() if v >= 100)
+            self.state["progress_total"] = total
+            self.state["busy"] = (f"Container-Updates {total} %, {done} von {len(prog)} fertig"
+                                  + (": " + ", ".join(f"Aktualisiere {r}" for r in running) if running else ""))
 
     def _portainer_backup(self, content):
         if not content:

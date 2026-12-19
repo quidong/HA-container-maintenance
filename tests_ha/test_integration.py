@@ -353,3 +353,15 @@ async def test_update_error_is_reported(hass: HomeAssistant, aioclient_mock):
             await hass.services.async_call("update", "install", {"entity_id": eid(hass, "update", "_pi_web_image")},
                                            blocking=True)
     assert entry.runtime_data.queued == []
+
+
+async def test_progress_in_percent(hass: HomeAssistant, aioclient_mock):
+    state = copy.deepcopy(STATE)
+    state["busy"] = "Container-Updates 40 %, 0 von 1 fertig: Aktualisiere web (pi)"
+    state["progress"], state["progress_total"] = {"pi/web": 40}, 40
+    await setup(hass, aioclient_mock, state)
+    upd = hass.states.get(eid(hass, "update", "_pi_web_image"))
+    assert upd.attributes["in_progress"] is True
+    assert upd.attributes["update_percentage"] == 40
+    assert hass.states.get(eid(hass, "sensor", "_fortschritt")).state == "40"
+    assert hass.states.get(eid(hass, "update", "_pi_db_image")).attributes["update_percentage"] is None

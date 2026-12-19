@@ -7,6 +7,7 @@ import urllib.request
 
 TIMEOUT = 20          # Sekunden für normale Anfragen
 PRUNE_TIMEOUT = 1800  # Images löschen kann auf großen Hosts viele Minuten dauern
+PULL_TIMEOUT = 1800
 
 
 class ApiError(Exception):
@@ -30,7 +31,7 @@ class Portainer:
             self.ctx.check_hostname = False
             self.ctx.verify_mode = ssl.CERT_NONE
 
-    def request(self, method, path, body=None, timeout=None, raw=False):
+    def request(self, method, path, body=None, timeout=None, raw=False, lines=None):
         timeout = timeout or TIMEOUT
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self.url + "/api" + path, data=data, method=method)
@@ -39,6 +40,11 @@ class Portainer:
             req.add_header("Content-Type", "application/json")
         try:
             with urllib.request.urlopen(req, timeout=timeout, context=self.ctx) as resp:
+                if lines is not None:
+                    # Antwort zeilenweise lesen, während sie noch kommt (z. B. Fortschritt eines Pulls)
+                    for line in resp:
+                        lines(line)
+                    return None
                 content = resp.read()
         except urllib.error.HTTPError as err:
             text = err.read().decode("utf-8", "replace")
@@ -95,12 +101,43 @@ class Portainer:
             if error:
                 raise ApiError(500, error)
 
+    def pull_progress(self, ep, ref, on_event):
+        """Image laden; on_event bekommt jede Fortschrittsmeldung von Docker (dict)."""
+        repo, tag = split_ref(ref)
+        errors = []
+
+        def line(raw):
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                return
+            if not isinstance(event, dict):
+                return
+            if event.get("error"):
+                errors.append(event["error"])
+            on_event(event)
+        self.docker_lines(ep, "POST", f"/images/create?fromImage={q(repo)}&tag={q(tag)}", line, timeout=PULL_TIMEOUT)
+        if errors:
+            raise ApiError(500, errors[-1])
+
+    def docker_lines(self, ep, method, path, lines, timeout=None):
+        return self.request(method, f"/endpoints/{ep}/docker{path}", None, timeout, lines=lines)
+
     def logs(self, ep, name, tail=60):
         data = self.docker(ep, "GET", f"/containers/{q(name)}/logs?stdout=1&stderr=1&tail={tail}", raw=True)
         return demux(data)
 
     def backup(self):
         return self.request("POST", "/backup", {"password": ""}, timeout=120, raw=True)
+
+
+def split_ref(ref):
+    """„nginx:alpine“ → (nginx, alpine); ein Port im Registry-Namen ist kein Tag."""
+    ref = ref.split("@", 1)[0]
+    name, _, tag = ref.rpartition(":")
+    if not name or "/" in tag:
+        return ref, "latest"
+    return name, tag
 
 
 def demux(data):

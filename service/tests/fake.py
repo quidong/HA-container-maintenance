@@ -17,6 +17,8 @@ class FakePortainer:
         self.down_until = {}     # Host oder "portainer" -> Zeitpunkt
         self.backup = b"sicherung"
         self.updated = []
+        self.pulls = []
+        self.helper_runs = []    # (Host, Container, Start, Ende) je Helferlauf
         self.started = []
         self.host_calls = []     # (Endpoint-Id, Befehl) aller Zugriffe auf das Betriebssystem
         fake = self
@@ -153,8 +155,23 @@ class FakePortainer:
                                     "State": {"Running": False, "Status": "created"}}
             return 201, {"Id": "h1"}
         if path == "/images/create":
-            host["images"].add(f"{query['fromImage'][0]}:{query['tag'][0]}")
-            return 200, b'{"status":"ok"}\n'
+            ref = f"{query['fromImage'][0]}:{query['tag'][0]}"
+            host["images"].add(ref)
+            self.pulls.append((eid, ref))
+            events = [{"status": f"Pulling from {query['fromImage'][0]}", "id": query['tag'][0]},
+                      {"status": "Already exists", "id": "l0"},
+                      {"status": "Pulling fs layer", "id": "l1"}, {"status": "Pulling fs layer", "id": "l2"}]
+            for cur in (25, 50, 100):
+                events.append({"status": "Downloading", "id": "l1", "progressDetail": {"current": cur, "total": 100}})
+            events += [{"status": "Download complete", "id": "l1"},
+                       {"status": "Downloading", "id": "l2", "progressDetail": {"current": 100, "total": 300}},
+                       {"status": "Download complete", "id": "l2"},
+                       {"status": "Extracting", "id": "l1", "progressDetail": {"current": 50, "total": 100}},
+                       {"status": "Pull complete", "id": "l1"}, {"status": "Pull complete", "id": "l2"},
+                       {"status": "Status: Downloaded newer image"}]
+            if host.get("pull_error") and "watchtower" not in ref:
+                events.append({"error": host["pull_error"]})
+            return 200, b"".join(json.dumps(e).encode() + b"\r\n" for e in events)
         m = re.fullmatch(r"/images/(.+)/json", path)
         if m:
             ref = m.group(1)
@@ -192,6 +209,9 @@ class FakePortainer:
 
     def run_helper(self, eid, cs, helper):
         name = helper["Cmd"][-1]
+        t0 = time.monotonic()
+        time.sleep(self.hosts[eid].get("helper_delay", 0))
+        self.helper_runs.append((eid, name, t0, time.monotonic()))
         helper["State"] = {"Running": False, "Status": "exited"}
         mode, target = self.mode.get(name, "ok"), cs[name]
         if mode == "hält":

@@ -80,6 +80,8 @@ Optionale `config.json` im Datenordner: `checks` (Liste aus `name`, `type` = `ht
 
 Ein Prüfziel gilt erst nach drei Fehlversuchen in Folge (rund drei Minuten) als Störung. So lösen kurze Aussetzer keine Meldung aus. Nach einem Host-Neustart und nach dem Start des Dienstes haben die Prüfziele 10 Minuten Anlaufzeit.
 
+Container-Updates laufen über alle Hosts parallel, auf einem Host nacheinander. Portainer und Agenten kommen zuerst und einzeln (schlägt eines fehl, bricht die Runde ab), DNS-Container (Pi-hole, unbound, AdGuard …) zum Schluss, damit die anderen Hosts beim Laden der Images Namen auflösen können. Das neue Image lädt der Dienst selbst vorab; daraus ergibt sich der Fortschritt in Prozent je Container (`progress`) und gesamt (`progress_total`), in HA als Fortschritt der Update-Entität und als Sensor „Fortschritt“.
+
 Beim Neustart eines Hosts merkt sich der Dienst alle laufenden Container. Container ohne Neustart-Regel, die Docker danach nicht selbst startet, startet er wieder und nennt sie im Ergebnis. Laufende Container ohne Neustart-Regel erscheinen außerdem als Hinweis.
 
 Eigene Geräte: [Statusseite](docs/geraete-status.md).

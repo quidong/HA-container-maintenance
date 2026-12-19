@@ -18,7 +18,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
             out.append(Disk(c, name, d["mount"]))
         return out
     setup_dynamic(entry, async_add_entities,
-                  lambda: [Issues(c), Status(c), Updates(c), LastScan(c), UnusedImages(c), ESPHomeFirmware(c)], host,
+                  lambda: [Issues(c), Status(c), Updates(c), LastScan(c), UnusedImages(c), ESPHomeFirmware(c), Progress(c)], host,
                   container=lambda host, x: [Health(c, host, x["name"])] if x.get("health") else [],
                   vm=lambda host, v: [VmValue(c, host, v, k) for k in VmValue.KEYS],
                   storage=lambda host, st: [Storage(c, host, st["name"])])
@@ -329,3 +329,20 @@ class ESPHomeFirmware(ESPHomeEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         return self.care.summary()
+
+
+class Progress(ServiceEntity, SensorEntity):
+    """Gesamtfortschritt der laufenden Container-Updates (leer, wenn keine laufen)."""
+    _attr_icon = "mdi:progress-download"
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    def __init__(self, c):
+        super().__init__(c, "fortschritt")
+
+    @property
+    def native_value(self):
+        return self.coordinator.data.get("progress_total")
+
+    @property
+    def extra_state_attributes(self):
+        return {"container": self.coordinator.data.get("progress") or {}}
