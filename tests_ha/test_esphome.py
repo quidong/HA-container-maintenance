@@ -124,6 +124,7 @@ async def test_failure_creates_notification(hass: HomeAssistant, aioclient_mock)
 
 async def test_nightly_run_only_in_auto_mode_and_once(hass: HomeAssistant, aioclient_mock):
     dryer = add_esphome_device(hass, "Trockner", "aa:00", "2026.11.1")
+    washer = add_esphome_device(hass, "Spuele", "aa:01", "2026.11.0")
     calls = []
     state = copy.deepcopy(STATE)
     state["night_done"] = "2000-01-01"
@@ -133,6 +134,11 @@ async def test_nightly_run_only_in_auto_mode_and_once(hass: HomeAssistant, aiocl
     care = coordinator.esphome
     select = eid(hass, "select", "_esphome_modus")
     assert hass.states.get(select).state == "manual"
+    # Nur das dauerhaft erreichbare Gerät nachts automatisch
+    switch = eid(hass, "switch", "_esphome_auto_aa:01")
+    assert hass.states.get(switch).state == "off"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    assert hass.states.get(switch).state == "on"
 
     today = dt_util.now().strftime("%Y-%m-%d")
 
@@ -153,12 +159,13 @@ async def test_nightly_run_only_in_auto_mode_and_once(hass: HomeAssistant, aiocl
     assert care.mode == "auto"
     care._night_seen = "2000-01-01"
     await night_finished()
-    assert calls == [dryer]
+    assert calls == [washer]                         # Trockner steht nicht auf automatisch
 
-    hass.states.async_set(dryer, "on", {"installed_version": "2026.11.1", "latest_version": LATEST})
+    hass.states.async_set(washer, "on", {"installed_version": "2026.11.0", "latest_version": LATEST})
     care._night_seen = "2000-01-01"
     await night_finished()
-    assert calls == [dryer]                          # am selben Tag nicht noch einmal
+    assert calls == [washer]                         # am selben Tag nicht noch einmal
+    assert care.results[washer]["ok"] is True and dryer not in care.results
 
 
 async def test_first_state_after_start_does_not_trigger(hass: HomeAssistant, aioclient_mock):

@@ -31,6 +31,7 @@ BUSY_WORDS = ("läuft", "aktiv", "running")
 @dataclass
 class Device:
     entity_id: str
+    uid: str
     name: str
     device_id: str | None
     installed: str | None
@@ -76,6 +77,7 @@ class ESPHomeCare:
         self.mode = "manual"
         self.last_auto = ""          # Datum der letzten automatischen Runde
         self.results: dict[str, dict] = {}   # entity_id -> {t, ok, text}
+        self.auto: set[str] = set()          # unique_ids der Geräte, die nachts automatisch aktualisiert werden
         self.running: str | None = None      # Gerät, das gerade geflasht wird
         self.task: asyncio.Task | None = None
         self._listeners: list[Callable[[], None]] = []
@@ -86,10 +88,11 @@ class ESPHomeCare:
         self.mode = data.get("mode", "manual") if data.get("mode") in MODES else "manual"
         self.last_auto = data.get("last_auto", "")
         self.results = data.get("results", {})
+        self.auto = set(data.get("auto", []))
 
     def _save(self) -> None:
         self.store.async_delay_save(lambda: {"mode": self.mode, "last_auto": self.last_auto,
-                                             "results": self.results}, 1)
+                                             "results": self.results, "auto": sorted(self.auto)}, 1)
 
     @callback
     def listen(self, cb: Callable[[], None]) -> Callable[[], None]:
@@ -114,6 +117,7 @@ class ESPHomeCare:
             state = self.hass.states.get(ent.entity_id)
             out.append(Device(
                 entity_id=ent.entity_id,
+                uid=ent.unique_id,
                 name=(dev.name_by_user or dev.name) if dev else ent.entity_id,
                 device_id=ent.device_id,
                 installed=state.attributes.get("installed_version") if state else None,
@@ -129,6 +133,7 @@ class ESPHomeCare:
             "laeuft": self.running,
             "geraete": [{"name": d.name, "entity_id": d.entity_id, "installiert": d.installed, "verfuegbar": d.latest,
                          "update": d.pending, "erreichbar": d.available, "aktiviert": d.enabled,
+                         "automatisch": d.uid in self.auto,
                          "belegt": device_busy(self.hass, d.device_id),
                          "letzter_versuch": self.results.get(d.entity_id)} for d in devices],
             "deaktiviert": [d.entity_id for d in devices if not d.enabled],
@@ -143,12 +148,18 @@ class ESPHomeCare:
         self._save()
         self._changed()
 
+    def set_auto(self, uid: str, on: bool) -> None:
+        """Gerät in die nächtliche Runde aufnehmen oder herausnehmen (z. B. nur dauerhaft erreichbare Geräte)."""
+        (self.auto.add if on else self.auto.discard)(uid)
+        self._save()
+        self._changed()
+
     @callback
-    def start(self, reason: str) -> bool:
-        """Eine Runde starten; False, wenn schon eine läuft."""
+    def start(self, reason: str, only_auto: bool = False) -> bool:
+        """Eine Runde starten; False, wenn schon eine läuft. only_auto: nur Geräte mit „automatisch“."""
         if self.task and not self.task.done():
             return False
-        self.task = self.hass.async_create_background_task(self._run(reason), "systempflege_esphome")
+        self.task = self.hass.async_create_background_task(self._run(reason, only_auto), "systempflege_esphome")
         return True
 
     @callback
@@ -161,16 +172,16 @@ class ESPHomeCare:
                 and self.last_auto != today):
             self.last_auto = today
             self._save()
-            self.start("nach der nächtlichen Wartung")
+            self.start("nach der nächtlichen Wartung", only_auto=True)
 
-    async def _run(self, reason: str) -> None:
+    async def _run(self, reason: str, only_auto: bool = False) -> None:
         _LOGGER.info("ESPHome-Firmware: Runde %s", reason)
         started = time.monotonic()
         failed: list[str] = []
         try:
             while True:
                 waiting = []
-                for d in [d for d in self.devices() if d.pending]:
+                for d in [d for d in self.devices() if d.pending and (not only_auto or d.uid in self.auto)]:
                     busy = device_busy(self.hass, d.device_id)
                     if busy:
                         waiting.append(d.name)

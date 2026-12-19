@@ -174,13 +174,18 @@
         "name": "ESPHome firmware",
         "state": {
           "manual": "Button only",
-          "auto": "Nightly after maintenance"
+          "auto": "Nightly after maintenance (devices set to automatic)"
         }
       }
     },
     "update": {
       "image": {
         "name": "Image"
+      }
+    },
+    "switch": {
+      "esphome_automatisch": {
+        "name": "{name} automatic"
       }
     }
   }

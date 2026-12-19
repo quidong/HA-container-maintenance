@@ -55,6 +55,7 @@ Die Integration bringt neue Firmware aus dem ESPHome Device Builder auf die ESPH
 - Sensor **ESPHome-Updates**: Anzahl der Geräte mit neuer Firmware, je Gerät Versionen, Laufzustand und letzter Versuch.
 - Knopf **ESPHome-Firmware einspielen**: alle Geräte mit Update nacheinander kompilieren und flashen.
 - Auswahl **ESPHome-Firmware**: „Nur per Knopf“ oder „Nachts nach der Wartung“ (einmal täglich, sobald der Dienst die nächtliche Wartung abgeschlossen hat).
+- Je Gerät ein Schalter **„<Gerät> automatisch“** (Gerät „ESPHome-Firmware“): nur Geräte mit eingeschaltetem Schalter kommen in die nächtliche Runde. Gedacht für dauerhaft erreichbare Geräte; ein Gerät, das nur mit Strom versorgt ist, solange die Maschine läuft, bleibt aus und wird per Knopf aktualisiert. Der Knopf nimmt immer alle Geräte mit Update.
 
 Ein Gerät, das gerade arbeitet, wird nicht neu gestartet: Ist am selben Gerät ein Binärsensor mit Geräteklasse `running` oder mit „läuft“/„aktiv“ im Namen an, oder zeigt ein Sensor „Restzeit“ mehr als 0, wird es übersprungen und alle 15 Minuten erneut versucht, höchstens vier Stunden lang. Schlägt ein Gerät fehl, erscheint eine Benachrichtigung; das Protokoll steht im Device Builder.
 

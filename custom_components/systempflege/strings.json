@@ -174,13 +174,18 @@
         "name": "ESPHome-Firmware",
         "state": {
           "manual": "Nur per Knopf",
-          "auto": "Nachts nach der Wartung"
+          "auto": "Nachts nach der Wartung (Geräte mit „automatisch“)"
         }
       }
     },
     "update": {
       "image": {
         "name": "Image"
+      }
+    },
+    "switch": {
+      "esphome_automatisch": {
+        "name": "{name} automatisch"
       }
     }
   }

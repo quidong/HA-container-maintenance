@@ -1,5 +1,5 @@
 DOMAIN = "systempflege"
-PLATFORMS = ["binary_sensor", "button", "select", "sensor", "update"]
+PLATFORMS = ["binary_sensor", "button", "select", "sensor", "switch", "update"]
 SCAN_SECONDS = 30
 
 
