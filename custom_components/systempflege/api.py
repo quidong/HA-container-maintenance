@@ -3,7 +3,13 @@ import aiohttp
 
 
 class ApiError(Exception):
-    pass
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class BusyError(ApiError):
+    """Der Dienst führt gerade eine andere Aufgabe aus (HTTP 409)."""
 
 
 class AuthError(ApiError):
@@ -23,8 +29,10 @@ class Client:
                 data = await resp.json(content_type=None)
                 if resp.status == 401:
                     raise AuthError("Token abgelehnt")
+                if resp.status == 409:
+                    raise BusyError((data or {}).get("error", "beschäftigt"), 409)
                 if resp.status >= 400:
-                    raise ApiError((data or {}).get("error", f"HTTP {resp.status}"))
+                    raise ApiError((data or {}).get("error", f"HTTP {resp.status}"), resp.status)
                 return data
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise ApiError(f"Dienst nicht erreichbar: {err}") from err

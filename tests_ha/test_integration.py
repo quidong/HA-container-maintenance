@@ -293,3 +293,63 @@ async def test_logs_caches_sensor(hass: HomeAssistant, aioclient_mock):
 async def test_logs_caches_sensor_without_data(hass: HomeAssistant, aioclient_mock):
     await setup(hass, aioclient_mock)
     assert hass.states.get(eid(hass, "sensor", "_pi_logs_caches")).state == "unknown"
+
+
+async def test_update_all_is_sent_as_one_job_and_waits_while_busy(hass: HomeAssistant, aioclient_mock):
+    """„Alle aktualisieren“ startet alle Installationen gleichzeitig; der Dienst nimmt nur eine Aufgabe an."""
+    import asyncio
+    from unittest.mock import patch
+
+    from custom_components.systempflege import coordinator as coord_mod
+    from custom_components.systempflege.api import BusyError
+
+    state = copy.deepcopy(STATE)
+    state["hosts"]["pi"]["containers"].append(
+        {"name": "cache", "status": "update", "running": True, "kind": "app", "image": "redis:7",
+         "version": "", "created": "2026-01-02", "tag": "7", "excluded": False, "state": "running"})
+    entry = await setup(hass, aioclient_mock, state)
+    coordinator = entry.runtime_data
+    sent, answers = [], [BusyError("beschäftigt", 409), None]
+
+    async def post(path, body=None):
+        if path != "/api/containers/update":
+            return {"ok": True}
+        sent.append(body["targets"])
+        answer = answers.pop(0) if answers else None
+        if answer:
+            raise answer
+        return {"ok": True}
+
+    web, cache = eid(hass, "update", "_pi_web_image"), eid(hass, "update", "_pi_cache_image")
+    with patch.object(coordinator.client, "post", post), patch.object(coord_mod, "QUEUE_GATHER", 0.01), \
+            patch.object(coord_mod, "QUEUE_RETRY", 0.5):
+        # Wie die Update-Karte: beide Installationen gleichzeitig, keine darf scheitern
+        await asyncio.gather(*(hass.services.async_call("update", "install", {"entity_id": e}, blocking=True)
+                               for e in (web, cache)))
+        await hass.async_block_till_done()
+        assert coordinator.is_queued("pi", "web")
+        assert hass.states.get(web).attributes["in_progress"] is True, hass.states.get(web).attributes
+        await coordinator._sender
+    assert sent == [[["pi", "web"], ["pi", "cache"]], [["pi", "web"], ["pi", "cache"]]]
+    assert coordinator.queued == []
+
+
+async def test_update_error_is_reported(hass: HomeAssistant, aioclient_mock):
+    from unittest.mock import patch
+
+    import pytest
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.systempflege import coordinator as coord_mod
+    from custom_components.systempflege.api import ApiError
+
+    entry = await setup(hass, aioclient_mock)
+
+    async def post(path, body=None):
+        raise ApiError("kein Update ausgewählt", 400)
+
+    with patch.object(entry.runtime_data.client, "post", post), patch.object(coord_mod, "QUEUE_GATHER", 0.01):
+        with pytest.raises(HomeAssistantError, match="kein Update"):
+            await hass.services.async_call("update", "install", {"entity_id": eid(hass, "update", "_pi_web_image")},
+                                           blocking=True)
+    assert entry.runtime_data.queued == []

@@ -12,7 +12,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class ContainerUpdate(ContainerEntity, UpdateEntity):
-    _attr_supported_features = UpdateEntityFeature.INSTALL
+    # PROGRESS: sonst zeigt HA „wird installiert“ nur während des Aufrufs, nicht solange der Dienst arbeitet
+    _attr_supported_features = UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS
 
     def __init__(self, c, host, name):
         super().__init__(c, host, name, "image")
@@ -33,7 +34,7 @@ class ContainerUpdate(ContainerEntity, UpdateEntity):
     @property
     def in_progress(self):
         busy = (self.coordinator.data or {}).get("busy") or ""
-        return f"{self.cname} ({self.host})" in busy
+        return f"{self.cname} ({self.host})" in busy or self.coordinator.is_queued(self.host, self.cname)
 
     @property
     def release_summary(self):
@@ -51,4 +52,4 @@ class ContainerUpdate(ContainerEntity, UpdateEntity):
                 "ausgenommen": x.get("excluded")}
 
     async def async_install(self, version, backup, **kwargs):
-        await self.coordinator.action("/api/containers/update", {"targets": [[self.host, self.cname]]})
+        await self.coordinator.update_container(self.host, self.cname)
