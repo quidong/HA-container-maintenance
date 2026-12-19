@@ -1,0 +1,64 @@
+# Systempflege: einheitliche Diagnose-Sensoren für ESPHome-Geräte (ESP32-Familie).
+#
+# Einbinden in der Gerätekonfiguration:
+#   packages:
+#     systempflege: github://quidong/HA-container-maintenance/esphome/systempflege.yaml@main
+#
+# Die Geräte erscheinen damit im Dashboard wie die Hosts: Verbindung, WLAN, Arbeitsspeicher,
+# Chiptemperatur und Startzeit. Eigene Sensoren derselben Art (wifi_signal, uptime, Neustartgrund aus
+# debug) vorher aus der Gerätekonfiguration entfernen, sonst gibt es sie doppelt.
+
+debug:
+  update_interval: 60s
+
+time:
+  - platform: homeassistant
+    id: systempflege_zeit
+
+binary_sensor:
+  - platform: status
+    id: systempflege_verbindung
+    name: Verbindung
+
+sensor:
+  - platform: wifi_signal
+    id: systempflege_wlan
+    name: WLAN-Signal
+    update_interval: 60s
+    entity_category: diagnostic
+
+  - platform: uptime
+    id: systempflege_gestartet
+    name: Gestartet
+    type: timestamp
+    time_id: systempflege_zeit
+    entity_category: diagnostic
+
+  - platform: internal_temperature
+    id: systempflege_chiptemperatur
+    name: Chiptemperatur
+    update_interval: 60s
+    entity_category: diagnostic
+
+  # Belegter interner Arbeitsspeicher in Prozent (wie „Arbeitsspeicher“ bei den Hosts).
+  # heap_caps_* kommt über FreeRTOS.h, das ESPHome auf ESP32 immer einbindet.
+  - platform: template
+    id: systempflege_arbeitsspeicher
+    name: Arbeitsspeicher
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    state_class: measurement
+    icon: mdi:memory
+    update_interval: 60s
+    entity_category: diagnostic
+    lambda: |-
+      const size_t total = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+      const size_t frei = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+      if (total == 0) return NAN;
+      return 100.0f * (float) (total - frei) / (float) total;
+
+text_sensor:
+  - platform: debug
+    reset_reason:
+      id: systempflege_neustartgrund
+      name: Neustartgrund

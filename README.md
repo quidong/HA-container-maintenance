@@ -59,6 +59,17 @@ Die Integration bringt neue Firmware aus dem ESPHome Device Builder auf die ESPH
 
 Ein Gerät, das gerade arbeitet, wird nicht neu gestartet: Ist am selben Gerät ein Binärsensor mit Geräteklasse `running` oder mit „läuft“/„aktiv“ im Namen an, oder zeigt ein Sensor „Restzeit“ mehr als 0, wird es übersprungen und alle 15 Minuten erneut versucht, höchstens vier Stunden lang. Schlägt ein Gerät fehl, erscheint eine Benachrichtigung; das Protokoll steht im Device Builder.
 
+### Einheitliche Diagnose auf den Geräten
+
+[`esphome/systempflege.yaml`](esphome/systempflege.yaml) ist ein ESPHome-Paket, das jedem Gerät dieselben Diagnose-Sensoren gibt wie den Hosts: Verbindung, WLAN-Signal, Arbeitsspeicher (%), Chiptemperatur, Startzeit und Neustartgrund. Einbinden:
+
+```yaml
+packages:
+  systempflege: github://quidong/HA-container-maintenance/esphome/systempflege.yaml@main
+```
+
+Eigene `wifi_signal`-, `uptime`- und `debug`-Neustartgrund-Sensoren vorher aus der Gerätekonfiguration nehmen, sonst gibt es sie doppelt. Geprüft wird das Paket mit `esphome/tests/run.sh` (ESP32-C6 und ESP32, ESP-IDF und Arduino).
+
 ## Betrieb
 
 Siehe [`deploy/docker-compose.yml`](deploy/docker-compose.yml). Die API ist durch ein Token geschützt (`Authorization: Bearer …`).

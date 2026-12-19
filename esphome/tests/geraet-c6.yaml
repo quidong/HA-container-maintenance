@@ -1,0 +1,16 @@
+# Prüfkonfiguration: bindet das Paket so ein wie ein echtes Gerät (nur „esphome config“, kein Flashen)
+esphome:
+  name: geraet-c6
+esp32:
+  board: esp32-c6-devkitc-1
+  framework:
+    type: esp-idf
+wifi:
+  ssid: test
+  password: "12345678"
+api:
+ota:
+  - platform: esphome
+logger:
+packages:
+  systempflege: !include ../systempflege.yaml

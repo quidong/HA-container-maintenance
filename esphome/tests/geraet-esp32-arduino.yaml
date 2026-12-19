@@ -1,0 +1,16 @@
+# Prüfkonfiguration: bindet das Paket so ein wie ein echtes Gerät (nur „esphome config“, kein Flashen)
+esphome:
+  name: geraet-esp32-arduino
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+wifi:
+  ssid: test
+  password: "12345678"
+api:
+ota:
+  - platform: esphome
+logger:
+packages:
+  systempflege: !include ../systempflege.yaml
