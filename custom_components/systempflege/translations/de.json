@@ -94,6 +94,9 @@
       },
       "logs_caches": {
         "name": "Logs & Caches"
+      },
+      "esphome_updates": {
+        "name": "ESPHome-Updates"
       }
     },
     "binary_sensor": {
@@ -146,6 +149,9 @@
       },
       "protokoll_leeren": {
         "name": "Protokoll leeren"
+      },
+      "esphome_aktualisieren": {
+        "name": "ESPHome-Firmware einspielen"
       }
     },
     "select": {
@@ -162,6 +168,13 @@
         "state": {
           "notify": "Nur melden",
           "auto": "Nachts automatisch"
+        }
+      },
+      "esphome_modus": {
+        "name": "ESPHome-Firmware",
+        "state": {
+          "manual": "Nur per Knopf",
+          "auto": "Nachts nach der Wartung"
         }
       }
     },

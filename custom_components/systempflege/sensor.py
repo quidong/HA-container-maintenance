@@ -5,7 +5,7 @@ from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfInformation, U
 from homeassistant.util import dt as dt_util
 
 from .const import pending_update
-from .entity import ContainerEntity, HostEntity, ServiceEntity, VmEntity, slug
+from .entity import ESPHomeEntity, ContainerEntity, HostEntity, ServiceEntity, VmEntity, slug
 from .platform import setup_dynamic
 
 
@@ -18,7 +18,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
             out.append(Disk(c, name, d["mount"]))
         return out
     setup_dynamic(entry, async_add_entities,
-                  lambda: [Issues(c), Status(c), Updates(c), LastScan(c), UnusedImages(c)], host,
+                  lambda: [Issues(c), Status(c), Updates(c), LastScan(c), UnusedImages(c), ESPHomeFirmware(c)], host,
                   container=lambda host, x: [Health(c, host, x["name"])] if x.get("health") else [],
                   vm=lambda host, v: [VmValue(c, host, v, k) for k in VmValue.KEYS],
                   storage=lambda host, st: [Storage(c, host, st["name"])])
@@ -312,3 +312,20 @@ class UnusedImages(ServiceEntity, SensorEntity):
         return {"groesse_gb": total, "groesse": f"{total:.1f} GB".replace(".", ","),
                 "aelter_24h": sum(x.get("old", 0) for x in hosts.values()),
                 "je_host": {n: f"{x['count']} ({gb(x['bytes'])} GB)" for n, x in sorted(hosts.items()) if x["count"]}}
+
+
+class ESPHomeFirmware(ESPHomeEntity, SensorEntity):
+    """Anzahl der ESPHome-Geräte, für die neue Firmware bereitliegt; Details je Gerät in den Attributen."""
+    _attr_icon = "mdi:chip"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, c):
+        super().__init__(c, "esphome_updates")
+
+    @property
+    def native_value(self):
+        return sum(1 for d in self.care.devices() if d.pending)
+
+    @property
+    def extra_state_attributes(self):
+        return self.care.summary()

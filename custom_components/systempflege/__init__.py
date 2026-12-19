@@ -9,6 +9,7 @@ from .api import Client
 from .const import DOMAIN, PLATFORMS
 from .coordinator import Coordinator
 from .entity import slug
+from .esphome import ESPHomeCare
 from .platform import container_gone, vm_gone
 from .repairs import async_sync_issues
 
@@ -20,6 +21,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: SystempflegeConfigEntry)
     coordinator = Coordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    coordinator.esphome = ESPHomeCare(hass, entry.entry_id)
+    await coordinator.esphome.load()
+    entry.async_on_unload(coordinator.async_add_listener(
+        lambda: coordinator.esphome.on_service_state(coordinator.data)))
+    coordinator.esphome.on_service_state(coordinator.data)
     entry.async_on_unload(coordinator.async_add_listener(lambda: async_sync_issues(hass, coordinator.data)))
     async_sync_issues(hass, coordinator.data)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -85,4 +91,7 @@ async def async_remove_config_entry_device(hass: HomeAssistant, entry: Systempfl
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SystempflegeConfigEntry) -> bool:
+    task = entry.runtime_data.esphome.task
+    if task and not task.done():
+        task.cancel()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

@@ -99,3 +99,19 @@ def new_items(coordinator: Coordinator, known: set, make) -> list:
     for host, h in (coordinator.data or {}).get("hosts", {}).items():
         out += make(host, h, known)
     return out
+
+
+class ESPHomeEntity(ServiceEntity):
+    """Steuerung der ESPHome-Firmware; gehört zum Dienst-Gerät, aktualisiert sich auch bei jedem Schritt."""
+
+    @property
+    def care(self):
+        return self.coordinator.esphome
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self.care.listen(self.async_write_ha_state))
+
+    @property
+    def available(self) -> bool:
+        return True

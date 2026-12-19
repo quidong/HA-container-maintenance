@@ -48,6 +48,16 @@ Optional liest der Dienst über die Proxmox-API alle VMs und LXC-Container sowie
 2. In die Geheimnisdatei des Dienstes: `PROXMOX_TOKEN=systempflege@pve!ha=<secret>`
 3. In `/data/config.json`: `"proxmox": {"host": "<Name des Hosts>"}`. Die Adresse kommt aus dessen SSH-Eintrag (`https://<adresse>:8006`), alternativ `"url"` angeben. Das Zertifikat wird nicht geprüft (Proxmox signiert selbst), mit `"verify_ssl": true` schon.
 
+## ESPHome-Firmware
+
+Die Integration bringt neue Firmware aus dem ESPHome Device Builder auf die ESPHome-Geräte. Dafür nutzt sie die Firmware-Update-Entitäten, die die ESPHome-Integration für jedes Gerät des Device Builders anlegt. **Diese sind ab Werk deaktiviert** und müssen einmal je Gerät aktiviert werden; noch deaktivierte stehen im Attribut `deaktiviert` des Sensors.
+
+- Sensor **ESPHome-Updates**: Anzahl der Geräte mit neuer Firmware, je Gerät Versionen, Laufzustand und letzter Versuch.
+- Knopf **ESPHome-Firmware einspielen**: alle Geräte mit Update nacheinander kompilieren und flashen.
+- Auswahl **ESPHome-Firmware**: „Nur per Knopf“ oder „Nachts nach der Wartung“ (einmal täglich, sobald der Dienst die nächtliche Wartung abgeschlossen hat).
+
+Ein Gerät, das gerade arbeitet, wird nicht neu gestartet: Ist am selben Gerät ein Binärsensor mit Geräteklasse `running` oder mit „läuft“/„aktiv“ im Namen an, oder zeigt ein Sensor „Restzeit“ mehr als 0, wird es übersprungen und alle 15 Minuten erneut versucht, höchstens vier Stunden lang. Schlägt ein Gerät fehl, erscheint eine Benachrichtigung; das Protokoll steht im Device Builder.
+
 ## Betrieb
 
 Siehe [`deploy/docker-compose.yml`](deploy/docker-compose.yml). Die API ist durch ein Token geschützt (`Authorization: Bearer …`).

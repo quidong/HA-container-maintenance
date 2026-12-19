@@ -1,7 +1,8 @@
 from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
 from homeassistant.const import EntityCategory
+from homeassistant.exceptions import HomeAssistantError
 
-from .entity import ContainerEntity, HostEntity, ServiceEntity
+from .entity import ESPHomeEntity, ContainerEntity, HostEntity, ServiceEntity
 from .platform import setup_dynamic
 
 SERVICE = {"jetzt_pruefen": "/api/scan", "pflege_check": "/api/maintenance", "images_aufraeumen": "/api/prune",
@@ -16,7 +17,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         if (h.get("system") or {}).get("packages") is not None:
             out += [OsUpdate(c, name, "security"), OsUpdate(c, name, "all")]
         return out
-    setup_dynamic(entry, async_add_entities, lambda: [ServiceButton(c, k) for k in SERVICE], host,
+    setup_dynamic(entry, async_add_entities, lambda: [ServiceButton(c, k) for k in SERVICE] + [ESPHomeInstall(c)], host,
                   lambda host, x: [ContainerRestart(c, host, x["name"])])
 
 
@@ -60,3 +61,15 @@ class ContainerRestart(ContainerEntity, ButtonEntity):
 
     async def async_press(self):
         await self.coordinator.action("/api/containers/restart", {"host": self.host, "name": self.cname})
+
+
+class ESPHomeInstall(ESPHomeEntity, ButtonEntity):
+    """Firmware jetzt auf alle ESPHome-Geräte mit Update bringen (belegte Geräte werden später versucht)."""
+    _attr_icon = "mdi:chip"
+
+    def __init__(self, c):
+        super().__init__(c, "esphome_aktualisieren")
+
+    async def async_press(self):
+        if not self.care.start("per Knopf"):
+            raise HomeAssistantError("Es läuft schon eine ESPHome-Runde")

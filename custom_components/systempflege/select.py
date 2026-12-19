@@ -1,7 +1,8 @@
 from homeassistant.components.select import SelectEntity
 from homeassistant.const import EntityCategory
 
-from .entity import HostEntity
+from .entity import ESPHomeEntity, HostEntity
+from .esphome import MODES
 from .platform import setup_dynamic
 
 OPTIONS = {"os_updates": ["manual", "security", "all"], "restart": ["notify", "auto"]}
@@ -9,7 +10,7 @@ OPTIONS = {"os_updates": ["manual", "security", "all"], "restart": ["notify", "a
 
 async def async_setup_entry(hass, entry, async_add_entities):
     c = entry.runtime_data
-    setup_dynamic(entry, async_add_entities, None,
+    setup_dynamic(entry, async_add_entities, lambda: [ESPHomeMode(c)],
                   lambda name, h: [Policy(c, name, "os_updates"), Policy(c, name, "restart")])
 
 
@@ -31,3 +32,18 @@ class Policy(HostEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.action("/api/host/policy", {"host": self.host, self.key: option})
+
+
+class ESPHomeMode(ESPHomeEntity, SelectEntity):
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_options = MODES
+
+    def __init__(self, c):
+        super().__init__(c, "esphome_modus")
+
+    @property
+    def current_option(self):
+        return self.care.mode
+
+    async def async_select_option(self, option: str) -> None:
+        await self.care.set_mode(option)
