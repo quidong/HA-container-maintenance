@@ -64,9 +64,17 @@ if command -v docker >/dev/null 2>&1; then
   root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null)
   [ -n "$root" ] && find "$root/containers" -name '*-json.log' -size +100M -exec truncate -s 0 {} + 2>/dev/null
 fi
+# Sonntags ungenutzte Blöcke freigeben (bei VMs gibt das Platz im Proxmox-Speicher zurück,
+# sofern die virtuelle Platte "discard" erlaubt)
+getrimmt=
+if [ "$(date +%u)" = 7 ] && command -v fstrim >/dev/null 2>&1; then
+  getrimmt=$(fstrim -a 2>/dev/null | awk '{gsub(/[()]/,"",$4); s+=$4} END {print s+0}')
+fi
 nachher=$(belegt)
 mkdir -p /var/lib/systempflege
 printf 'time=%s\nfreed=%s\n' "$(date +%s)" "$(( (vorher - nachher) * 1024 ))" > /var/lib/systempflege/aufraeumen.txt
+if [ -n "$getrimmt" ]; then printf 'trimmed=%s\n' "$getrimmt" >> /var/lib/systempflege/aufraeumen.txt; fi
+exit 0
 EOS
 }
 

@@ -353,6 +353,38 @@ class CleanupScriptTest(unittest.TestCase):
         self.assertEqual(s["usage"]["dockerlogs"], 2048)
         self.assertEqual(s["usage"]["top"][0], {"path": "/var", "bytes": 5000})
 
+    def run_cleanup(self, weekday):
+        """Erzeugtes Aufräumskript mit Nachbauten ausführen (Ergebnis in die Testwurzel umgelenkt)."""
+        self.run_collect()
+        script = (self.root / "usr/local/lib/systempflege/aufraeumen.sh").read_text()
+        out = self.root / "var/lib/systempflege"
+        script = script.replace("/var/lib/systempflege", str(out)).replace("/var/log", str(self.root / "log"))
+        test = Path(self.tmp.name) / "aufr.sh"
+        test.write_text(script)
+        fakes = {
+            "date": f'case "$1" in +%u) echo {weekday};; *) echo 1797600000;; esac',
+            "fstrim": f'echo "fstrim $*" >> {self.calls}; '
+                      'echo "/boot: 0 B (0 bytes) trimmed on /dev/sda1"; echo "/: 2.1 GiB (2254598144 bytes) trimmed on /dev/sda2"',
+            "df": 'printf "Filesystem 1024-blocks Used\n/dev/sda2 100 50 50 50%% /\n"',
+            "apt-get": "exit 0",
+        }
+        for name, body in fakes.items():
+            f = self.bin / name
+            f.write_text("#!/bin/sh\n" + body + "\n")
+            f.chmod(0o755)
+        subprocess.run(["sh", str(test)], env={"PATH": f"{self.bin}:/usr/bin:/bin"}, check=True, timeout=30)
+        return (out / "aufraeumen.txt").read_text()
+
+    def test_fstrim_on_sunday(self):
+        res = self.run_cleanup(7)
+        self.assertIn("fstrim -a", self.calls.read_text())
+        self.assertIn("trimmed=2254598144", res)
+
+    def test_no_fstrim_on_weekdays(self):
+        res = self.run_cleanup(3)
+        self.assertNotIn("fstrim", self.calls.read_text())
+        self.assertNotIn("trimmed", res)
+
     def test_setup_only_once(self):
         self.run_collect()
         self.calls.write_text("")

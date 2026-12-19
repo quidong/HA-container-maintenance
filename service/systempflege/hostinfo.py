@@ -96,6 +96,7 @@ def summarize(info):
             "top": [{"path": p, "bytes": int(b)} for b, p in top if b.isdigit()],
             "cleaned_time": num("clean_time"),
             "cleaned_freed": int(info["clean_freed"]) if str(info.get("clean_freed", "")).lstrip("-").isdigit() else None,
+            "trimmed": num("clean_trimmed"),
         }
     if str(info.get("grown", "")).isdigit():
         host["grown_bytes"] = int(info["grown"])
